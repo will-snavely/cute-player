@@ -1,7 +1,12 @@
 //! cute-player: command-line player for cute shows.
 //!
 //!     cute-player check show.yaml        load a show and report what it needs
+//!     cute-player run show.yaml          play it live: Enter = GO
+//!     cute-player render show.yaml out.wav --do "0 go main" ...
+//!     cute-player devices                list sound outputs
 //!     cute-player conformance <folder>   run cute's conformance cases
+
+mod live;
 
 use cute_engine::conformance::{case_files, check_file};
 use cute_engine::show::{CueKind, Trigger};
@@ -10,17 +15,26 @@ use std::process::ExitCode;
 
 const USAGE: &str = "usage:
   cute-player check <show.yaml>        load a show and report what it needs
+  cute-player run <show.yaml> [--device NAME] [--lookahead SECONDS]
+                                       play it live (Enter = GO; type 'help')
+  cute-player render <show.yaml> <out.wav> [--do \"TIME ACTION [ID]\"]...
+                    [--rate HZ] [--channels N] [--length SECONDS]
+                                       play it into a WAV file; ACTION is go,
+                                       start, stop, pause, resume or stop_all
+                                       (default: one GO at 0 on the first list)
+  cute-player devices                  list sound outputs
   cute-player conformance <folder>     run cute's conformance cases";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    match args
-        .iter()
-        .map(String::as_str)
-        .collect::<Vec<_>>()
-        .as_slice()
-    {
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    match words.as_slice() {
         ["check", path] => check(Path::new(path)),
+        ["run", path, options @ ..] => live::run(Path::new(path), options),
+        ["render", path, out, options @ ..] => {
+            live::render(Path::new(path), Path::new(out), options)
+        }
+        ["devices"] => live::devices(),
         ["conformance", dir] => conformance(Path::new(dir)),
         ["--version"] => {
             println!("cute-player {}", env!("CARGO_PKG_VERSION"));

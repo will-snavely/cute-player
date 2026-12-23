@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/cute-engine", "crates/cute-player-cli"]
+members = ["crates/cute-engine", "crates/cute-audio", "crates/cute-player-cli"]
 
 [workspace.package]
 edition = "2024"

@@ -1,0 +1,18 @@
+[package]
+name = "cute-audio"
+description = "Audio for cute-player: decoding, the mixer, device output, and the control loop that drives the engine"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+cute-engine.workspace = true
+cpal = "0.15"
+rtrb = "0.3"
+symphonia = { version = "0.5", features = ["all"] }
+hound = "3.5"
+
+[lints]
+workspace = true

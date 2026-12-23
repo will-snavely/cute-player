@@ -1,0 +1,431 @@
+//! The mixer: runs on the audio thread, so it never blocks or allocates.
+//!
+//! Commands come in over a lock-free queue. Start, stop, pause and resume
+//! happen on the exact output frame they name. Gain and rate changes glide
+//! from the current value to the target, arriving at the frame they name, so
+//! level changes never click. What the mixer is done with (clips, gain
+//! tables) goes back over a second queue, to be freed off the audio thread.
+
+use crate::decode::Clip;
+use std::sync::Arc;
+
+pub type VoiceId = u64;
+
+/// Gains are a table of linear gains: `[output channel * clip channels + file channel]`.
+pub type Gains = Box<[f32]>;
+
+pub enum Command {
+    Start {
+        id: VoiceId,
+        clip: Arc<Clip>,
+        /// Output frame to start on.
+        at: u64,
+        /// Where to play, in file frames.
+        start: f64,
+        end: f64,
+        looped: bool,
+        rate: f64,
+        gains: Gains,
+        /// A second copy of `gains` (the mixer can't allocate one).
+        target: Gains,
+    },
+    /// Glide to these gains, arriving at frame `at`.
+    Gains {
+        id: VoiceId,
+        at: u64,
+        gains: Gains,
+    },
+    /// Glide to this rate, arriving at frame `at`.
+    Rate {
+        id: VoiceId,
+        at: u64,
+        rate: f64,
+    },
+    Pause {
+        id: VoiceId,
+        at: u64,
+    },
+    Resume {
+        id: VoiceId,
+        at: u64,
+    },
+    Stop {
+        id: VoiceId,
+        at: u64,
+    },
+}
+
+impl Command {
+    fn at(&self) -> u64 {
+        match self {
+            Command::Start { at, .. }
+            | Command::Gains { at, .. }
+            | Command::Rate { at, .. }
+            | Command::Pause { at, .. }
+            | Command::Resume { at, .. }
+            | Command::Stop { at, .. } => *at,
+        }
+    }
+
+    /// Glides apply as soon as they arrive; the rest wait for their frame.
+    fn waits(&self) -> bool {
+        !matches!(self, Command::Gains { .. } | Command::Rate { .. })
+    }
+}
+
+/// What the mixer hands back to be freed.
+pub enum Garbage {
+    Clip(Arc<Clip>),
+    Gains(Gains),
+    Command(Command),
+}
+
+struct Voice {
+    id: VoiceId,
+    clip: Arc<Clip>,
+    pos: f64,
+    start: f64,
+    end: f64,
+    looped: bool,
+    gains: Gains,
+    target: Gains,
+    gains_until: u64,
+    rate: f64,
+    rate_target: f64,
+    rate_until: u64,
+    paused: bool,
+    done: bool,
+}
+
+pub const MAX_VOICES: usize = 256;
+const MAX_PENDING: usize = 4096;
+
+pub struct Mixer {
+    pub rate: u32,
+    pub channels: usize,
+    /// Output frames rendered so far.
+    pub frame: u64,
+    voices: Vec<Voice>,
+    pending: Vec<Command>,
+    commands: rtrb::Consumer<Command>,
+    garbage: rtrb::Producer<Garbage>,
+}
+
+/// A mixer and the two ends the control side keeps.
+pub fn mixer(
+    rate: u32,
+    channels: usize,
+) -> (Mixer, rtrb::Producer<Command>, rtrb::Consumer<Garbage>) {
+    let (to_mixer, commands) = rtrb::RingBuffer::new(MAX_PENDING);
+    let (garbage, from_mixer) = rtrb::RingBuffer::new(MAX_PENDING * 2);
+    let mixer = Mixer {
+        rate,
+        channels,
+        frame: 0,
+        voices: Vec::with_capacity(MAX_VOICES),
+        pending: Vec::with_capacity(MAX_PENDING),
+        commands,
+        garbage,
+    };
+    (mixer, to_mixer, from_mixer)
+}
+
+impl Mixer {
+    /// Fill `out` (interleaved, `channels` wide) with the next frames.
+    pub fn render(&mut self, out: &mut [f32]) {
+        while let Ok(command) = self.commands.pop() {
+            if !command.waits() || self.pending.len() == self.pending.capacity() {
+                let now = self.frame;
+                self.apply(command, now);
+            } else {
+                let at = command.at();
+                let i = self.pending.partition_point(|c| c.at() <= at);
+                self.pending.insert(i, command);
+            }
+        }
+        out.fill(0.0);
+        let channels = self.channels.max(1);
+        let frames = out.len() / channels;
+        for i in 0..frames {
+            let now = self.frame + i as u64;
+            while self.pending.first().is_some_and(|c| c.at() <= now) {
+                let command = self.pending.remove(0);
+                self.apply(command, now);
+            }
+            let frame = &mut out[i * channels..(i + 1) * channels];
+            for voice in &mut self.voices {
+                voice.mix(frame, now, self.rate);
+            }
+        }
+        self.frame += frames as u64;
+        let mut i = 0;
+        while i < self.voices.len() {
+            if self.voices[i].done {
+                let voice = self.voices.swap_remove(i);
+                self.discard(Garbage::Clip(voice.clip));
+                self.discard(Garbage::Gains(voice.gains));
+                self.discard(Garbage::Gains(voice.target));
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    pub fn playing(&self) -> usize {
+        self.voices.iter().filter(|v| !v.done && !v.paused).count()
+    }
+
+    fn discard(&mut self, item: Garbage) {
+        // If the queue is full the item is dropped here, which may free memory
+        // on the audio thread: better than leaking. The queue is large.
+        let _ = self.garbage.push(item);
+    }
+
+    fn voice(&mut self, id: VoiceId) -> Option<&mut Voice> {
+        self.voices.iter_mut().find(|v| v.id == id && !v.done)
+    }
+
+    fn apply(&mut self, command: Command, now: u64) {
+        match command {
+            Command::Start {
+                id,
+                clip,
+                start,
+                end,
+                looped,
+                rate,
+                gains,
+                target,
+                ..
+            } => {
+                if self.voices.len() == self.voices.capacity() {
+                    self.discard(Garbage::Clip(clip));
+                    self.discard(Garbage::Gains(gains));
+                    self.discard(Garbage::Gains(target));
+                    return;
+                }
+                let end = end.min(clip.frames() as f64);
+                self.voices.push(Voice {
+                    id,
+                    clip,
+                    pos: start,
+                    start,
+                    end,
+                    looped,
+                    gains,
+                    target,
+                    gains_until: now,
+                    rate,
+                    rate_target: rate,
+                    rate_until: now,
+                    paused: false,
+                    done: start >= end,
+                });
+            }
+            Command::Gains { id, at, gains } => match self.voice(id) {
+                Some(voice) if voice.target.len() == gains.len() => {
+                    let old = std::mem::replace(&mut voice.target, gains);
+                    voice.gains_until = at.max(now + 1);
+                    self.discard(Garbage::Gains(old));
+                }
+                _ => self.discard(Garbage::Gains(gains)),
+            },
+            Command::Rate { id, at, rate } => {
+                if let Some(voice) = self.voice(id) {
+                    voice.rate_target = rate;
+                    voice.rate_until = at.max(now + 1);
+                }
+            }
+            Command::Pause { id, .. } => {
+                if let Some(voice) = self.voice(id) {
+                    voice.paused = true;
+                }
+            }
+            Command::Resume { id, .. } => {
+                if let Some(voice) = self.voice(id) {
+                    voice.paused = false;
+                }
+            }
+            Command::Stop { id, .. } => {
+                if let Some(voice) = self.voice(id) {
+                    voice.done = true;
+                }
+            }
+        }
+    }
+}
+
+impl Voice {
+    fn mix(&mut self, out: &mut [f32], now: u64, out_rate: u32) {
+        if self.done || self.paused {
+            return;
+        }
+        // Glide gains and rate toward their targets.
+        if self.gains_until > now {
+            let left = (self.gains_until - now) as f32;
+            for (g, t) in self.gains.iter_mut().zip(self.target.iter()) {
+                *g += (*t - *g) / left;
+            }
+        } else if self.gains_until == now {
+            self.gains.copy_from_slice(&self.target);
+        }
+        if self.rate_until > now {
+            self.rate += (self.rate_target - self.rate) / (self.rate_until - now) as f64;
+        } else {
+            self.rate = self.rate_target;
+        }
+
+        let clip = &self.clip;
+        let channels = clip.channels as usize;
+        let frames = clip.frames();
+        let index = self.pos.floor() as usize;
+        let frac = (self.pos - self.pos.floor()) as f32;
+        let next = if (index + 1) as f64 >= self.end {
+            if self.looped {
+                self.start.floor() as usize
+            } else {
+                usize::MAX
+            }
+        } else {
+            index + 1
+        };
+        let sample = |frame: usize, ch: usize| -> f32 {
+            if frame < frames {
+                clip.samples[frame * channels + ch]
+            } else {
+                0.0
+            }
+        };
+        let outputs = out.len();
+        for f in 0..channels {
+            let a = sample(index, f);
+            let b = if next == usize::MAX {
+                0.0
+            } else {
+                sample(next, f)
+            };
+            let s = a + (b - a) * frac;
+            if s == 0.0 {
+                continue;
+            }
+            for (o, out) in out.iter_mut().enumerate().take(outputs) {
+                *out += self.gains[o * channels + f] * s;
+            }
+        }
+
+        self.pos += self.rate * f64::from(clip.rate) / f64::from(out_rate.max(1));
+        if self.pos >= self.end {
+            if self.looped && self.end > self.start {
+                self.pos = self.start + (self.pos - self.end) % (self.end - self.start);
+            } else {
+                self.done = true;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ramp_clip(frames: usize) -> Arc<Clip> {
+        Arc::new(Clip {
+            rate: 100,
+            channels: 1,
+            samples: (0..frames).map(|i| i as f32 / 100.0).collect(),
+        })
+    }
+
+    fn start(id: VoiceId, clip: &Arc<Clip>, at: u64, gains: Vec<f32>) -> Command {
+        Command::Start {
+            id,
+            clip: clip.clone(),
+            at,
+            start: 0.0,
+            end: clip.frames() as f64,
+            looped: false,
+            rate: 1.0,
+            gains: gains.clone().into_boxed_slice(),
+            target: gains.into_boxed_slice(),
+        }
+    }
+
+    #[test]
+    fn starts_on_the_frame_and_routes_by_the_table() {
+        let (mut mixer, mut tx, _rx) = mixer(100, 2);
+        let clip = ramp_clip(10);
+        tx.push(start(1, &clip, 3, vec![1.0, 0.5])).ok().unwrap();
+        let mut out = vec![0.0; 2 * 6];
+        mixer.render(&mut out);
+        // Frames 0-2 silent; frame 3 plays file frame 0 (0.0), frame 4 file frame 1 (0.01) ...
+        assert_eq!(&out[..6], &[0.0; 6]);
+        assert_eq!(out[8], 0.01);
+        assert_eq!(out[9], 0.005);
+        assert_eq!(out[10], 0.02);
+    }
+
+    #[test]
+    fn stops_and_pauses_on_the_frame() {
+        let (mut mixer, mut tx, _rx) = mixer(100, 1);
+        let clip = Arc::new(Clip {
+            rate: 100,
+            channels: 1,
+            samples: vec![1.0; 100],
+        });
+        tx.push(start(1, &clip, 0, vec![1.0])).ok().unwrap();
+        tx.push(Command::Pause { id: 1, at: 2 }).ok().unwrap();
+        tx.push(Command::Resume { id: 1, at: 4 }).ok().unwrap();
+        tx.push(Command::Stop { id: 1, at: 6 }).ok().unwrap();
+        let mut out = vec![0.0; 8];
+        mixer.render(&mut out);
+        assert_eq!(out, vec![1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0]);
+        assert_eq!(mixer.playing(), 0);
+    }
+
+    #[test]
+    fn gains_glide_to_arrive_on_time() {
+        let (mut mixer, mut tx, _rx) = mixer(100, 1);
+        let clip = Arc::new(Clip {
+            rate: 100,
+            channels: 1,
+            samples: vec![1.0; 100],
+        });
+        tx.push(start(1, &clip, 0, vec![1.0])).ok().unwrap();
+        let mut out = vec![0.0; 2];
+        mixer.render(&mut out);
+        tx.push(Command::Gains {
+            id: 1,
+            at: 6,
+            gains: vec![0.0].into_boxed_slice(),
+        })
+        .ok()
+        .unwrap();
+        let mut out = vec![0.0; 6];
+        mixer.render(&mut out);
+        // From 1.0 at frame 2 to 0.0 at frame 6, in even steps.
+        let expected = [0.75, 0.5, 0.25, 0.0, 0.0, 0.0];
+        for (a, e) in out.iter().zip(expected) {
+            assert!((a - e).abs() < 1e-6, "{out:?}");
+        }
+    }
+
+    #[test]
+    fn loops_and_resamples() {
+        let (mut mixer, mut tx, _rx) = mixer(200, 1);
+        let clip = ramp_clip(4); // 0.00 0.01 0.02 0.03 at 100 Hz
+        let mut cmd = start(1, &clip, 0, vec![1.0]);
+        if let Command::Start { looped, .. } = &mut cmd {
+            *looped = true;
+        }
+        tx.push(cmd).ok().unwrap();
+        let mut out = vec![0.0; 10];
+        mixer.render(&mut out);
+        // Output at 200 Hz: half steps through the file, interpolated, then wraps.
+        let expected = [
+            0.0, 0.005, 0.01, 0.015, 0.02, 0.025, 0.03, 0.015, 0.0, 0.005,
+        ];
+        for (a, e) in out.iter().zip(expected) {
+            assert!((a - e).abs() < 1e-6, "{out:?}");
+        }
+    }
+}

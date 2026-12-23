@@ -5,8 +5,8 @@ show file, press GO.
 
 **Status: early.** The cue engine runs every behavior in cute's
 [RUNTIME.md](https://github.com/will-snavely/cute/blob/main/RUNTIME.md) and
-passes all of cute's conformance cases. It doesn't play sound yet; audio
-output is next.
+passes all of cute's conformance cases. Audio cues play, from the command
+line; video, images and lighting run on time but aren't output yet.
 
 ## Goals
 
@@ -24,33 +24,61 @@ output is next.
 | Path | What |
 |---|---|
 | `crates/cute-engine` | Show loader and cue engine. No audio, no UI: it decides what happens when, and how loud. |
+| `crates/cute-audio` | Decoding (symphonia), the real-time mixer, device output (cpal), and the loop that runs the engine on the audio clock. |
 | `crates/cute-player-cli` | The `cute-player` command. |
 | `conformance/` | cute's conformance cases, copied from cute (`scripts/sync-conformance.sh`). |
 
-Planned: an audio output crate (`cpal` for devices, `symphonia` for
-decoding), then a Tauri desktop app, then MIDI/OSC/timecode triggers,
-lighting (Art-Net, sACN, USB DMX) and video.
+### How sound is played
+
+- Every sound is decoded into memory when the show loads, so a GO never
+  waits on the disk.
+- The engine runs on the sound device's clock, a little ahead of what is
+  heard (`--lookahead`, 50 ms by default), so each sound starts on its exact
+  sample. A GO is heard that long after it's pressed.
+- The audio thread never blocks or allocates: it gets commands through
+  lock-free queues and hands back what it's done with. Level and rate
+  changes glide to their targets, so they never click.
+- Routing: a cue's matrix and send levels (cute's `outputs`) feed the
+  show's logical outputs; the show's first `audio.devices` entry maps them to
+  device channels, or else the outputs' channels go to the device's in order.
+
+Not yet: keeping pitch while changing rate (it shifts), resampling better
+than linear, streaming very long files, choosing devices per output.
+
+Planned: a Tauri desktop app, then MIDI/OSC/timecode triggers, lighting
+(Art-Net, sACN, USB DMX) and video.
 
 ## Building
 
 Needs Rust (via [rustup](https://rustup.rs)).
 
 ```sh
-cargo test                     # unit tests and every conformance case
-cargo run -p cute-player-cli -- check path/to/show.yaml
-cargo run -p cute-player-cli -- conformance conformance
+cargo test                     # unit tests, sample-exact render tests, every conformance case
+cargo run -p cute-player-cli -- check show.yaml     # media present? anything not played yet?
+cargo run -p cute-player-cli -- run show.yaml       # play live: Enter = GO, 'help' for more
+cargo run -p cute-player-cli -- render show.yaml out.wav --do "0 go main" --do "12.5 stop_all"
+cargo run -p cute-player-cli -- devices
 ```
 
-`check` loads a show and lists its media files, which are missing, and
-which features this version doesn't play yet. Fetch media with cute first:
-`cute media fetch show.yaml`.
+Fetch media with cute first: `cute media fetch show.yaml`.
 
-On Linux, audio and the desktop app will also need system packages:
+On Linux, audio and the desktop app also need system packages:
 
 ```sh
 sudo apt install pkg-config libasound2-dev \
   libwebkit2gtk-4.1-dev libssl-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev
 ```
+
+**WSL:** sound goes to Windows through WSLg's PulseAudio server. Install
+the ALSA plugin for it and make it the default:
+
+```sh
+sudo apt install libasound2-plugins
+printf 'pcm.!default { type pulse }\nctl.!default { type pulse }\n' > ~/.asoundrc
+```
+
+WSL audio is good for trying shows, not for timing or device tests; use a
+native build for those.
 
 ## How it relates to cute
 
