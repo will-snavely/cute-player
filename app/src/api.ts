@@ -27,6 +27,8 @@ export interface CueListView {
 export interface ShowView {
   title: string;
   path: string;
+  /** The chosen media folder; null when the media is beside the show. */
+  media_folder: string | null;
   device: string;
   rate: number;
   channels: number;
@@ -65,8 +67,21 @@ export interface Device {
   default: boolean;
 }
 
+/** Why a show didn't open (open_show's error). */
+export type OpenError =
+  | { kind: "missing_media"; message: string; missing: string[]; folder: string | null }
+  | { kind: "failed"; message: string };
+
+/** Any command error as text. */
+export function errorText(e: unknown): string {
+  if (typeof e === "string") return e;
+  if (e && typeof e === "object" && "message" in e) return String((e as { message: unknown }).message);
+  return String(e);
+}
+
 export const player = {
-  open: (path: string, device?: string | null) => invoke<ShowView>("open_show", { path, device: device ?? null }),
+  open: (path: string, mediaFolder: string | null, device?: string | null) =>
+    invoke<ShowView>("open_show", { path, mediaFolder, device: device ?? null }),
   initial: () => invoke<string | null>("initial_show"),
   close: () => invoke<void>("close_show"),
   devices: () => invoke<Device[]>("devices"),

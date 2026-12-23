@@ -1,7 +1,45 @@
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { onCueEvent, onError, onStatus, player, type CueRow, type Run, type ShowView, type Status } from "./api";
+import {
+  errorText,
+  onCueEvent,
+  onError,
+  onStatus,
+  player,
+  type CueRow,
+  type OpenError,
+  type Run,
+  type ShowView,
+  type Status,
+} from "./api";
+
+const FOLDERS_KEY = "cute-player.media-folders";
+
+/** Show file -> the media folder last used with it. */
+function mediaFolders(): Record<string, string> {
+  try {
+    return JSON.parse(localStorage.getItem(FOLDERS_KEY) ?? "{}") as Record<string, string>;
+  } catch {
+    return {};
+  }
+}
+
+function rememberMediaFolder(show: string, folder: string | null) {
+  const all = mediaFolders();
+  if (folder) all[show] = folder;
+  else delete all[show];
+  localStorage.setItem(FOLDERS_KEY, JSON.stringify(all));
+}
+
+function folderOf(path: string): string {
+  const i = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+  return i > 0 ? path.slice(0, i) : path;
+}
+
+function baseName(path: string): string {
+  return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
+}
 
 /** m:ss.t, or h:mm:ss.t past an hour. */
 export function clock(seconds: number): string {
@@ -36,6 +74,9 @@ export default function App() {
   const [notices, setNotices] = useState<Notice[]>([]);
   const [log, setLog] = useState<string[]>([]);
   const [showWarnings, setShowWarnings] = useState(true);
+  const [missing, setMissing] = useState<{ path: string; error: Extract<OpenError, { kind: "missing_media" }> } | null>(
+    null,
+  );
   const noticeId = useRef(0);
   const showRef = useRef<ShowView | null>(null);
   showRef.current = show;
@@ -66,23 +107,56 @@ export default function App() {
     return () => off.forEach((p) => p.then((f) => f()));
   }, [notify]);
 
+  /**
+   * Open a show. `folder`: the media folder to use; undefined means the one
+   * last used with this show, if any.
+   */
   const load = useCallback(
-    async (path: string) => {
+    async (path: string, folder?: string | null) => {
+      const remembered = mediaFolders()[path] ?? null;
+      const media = folder === undefined ? remembered : folder;
       setOpening(path);
+      setMissing(null);
       try {
-        const view = await player.open(path);
+        let view: ShowView;
+        try {
+          view = await player.open(path, media);
+        } catch (e) {
+          // A remembered folder that has gone away: try beside the show instead.
+          const err = e as OpenError;
+          if (folder !== undefined || media === null || err?.kind !== "failed") throw e;
+          rememberMediaFolder(path, null);
+          view = await player.open(path, null);
+        }
+        rememberMediaFolder(path, view.media_folder);
         setShow(view);
         setListId(view.lists[0]?.id ?? null);
         setStatus(null);
         setLog([]);
         setShowWarnings(true);
       } catch (e) {
-        notify(String(e));
+        const err = e as OpenError;
+        if (err && typeof err === "object" && err.kind === "missing_media") setMissing({ path, error: err });
+        else notify(errorText(e));
       } finally {
         setOpening(null);
       }
     },
     [notify],
+  );
+
+  /** Ask for the folder holding a show's media, then open the show with it. */
+  const chooseMediaFolder = useCallback(
+    async (path: string, current: string | null) => {
+      const folder = await openDialog({
+        directory: true,
+        multiple: false,
+        title: "Choose the folder holding the show's media",
+        defaultPath: current ?? folderOf(path),
+      });
+      if (typeof folder === "string") await load(path, folder);
+    },
+    [load],
   );
 
   const chooseFile = useCallback(async () => {
@@ -115,7 +189,8 @@ export default function App() {
   const list = show?.lists.find((l) => l.id === listId) ?? show?.lists[0] ?? null;
   const playhead = list ? (status?.playheads.find(([l]) => l === list.id)?.[1] ?? list.cues[0]?.id ?? null) : null;
   const running = new Map<string, Run>((status?.running ?? []).map((r) => [r.cue, r]));
-  const call = useCallback((p: Promise<void>) => void p.catch((e) => notify(String(e))), [notify]);
+  const call = useCallback((p: Promise<void>) => void p.catch((e) => notify(errorText(e))), [notify]);
+  const anythingRunning = (status?.running.length ?? 0) > 0;
 
   const go = useCallback(() => list && call(player.go(list.id)), [list, call]);
   const stopAll = useCallback(() => show && call(player.stopAll()), [show, call]);
@@ -170,10 +245,39 @@ export default function App() {
         </button>
         {show && (
           <div className="showinfo">
-            <strong>{show.title || show.path.split(/[\\/]/).pop()}</strong>
+            <strong>{show.title || baseName(show.path)}</strong>
             <span className="muted">
               {show.device} · {show.channels} ch · {show.rate} Hz
             </span>
+          </div>
+        )}
+        {show && (
+          <div className="mediainfo">
+            <span className="muted">Media</span>
+            <span className="mediapath" title={show.media_folder ?? folderOf(show.path)}>
+              {show.media_folder ? baseName(show.media_folder) : "beside the show"}
+            </span>
+            <button
+              onClick={() => chooseMediaFolder(show.path, show.media_folder)}
+              disabled={opening !== null || anythingRunning}
+              title={
+                anythingRunning
+                  ? "Stop the show first: changing the media folder reloads it"
+                  : "Choose the folder holding the show's media (reloads the show)"
+              }
+            >
+              Media folder…
+            </button>
+            {show.media_folder && (
+              <button
+                className="quiet"
+                onClick={() => load(show.path, null)}
+                disabled={opening !== null || anythingRunning}
+                title="Look for media beside the show again"
+              >
+                ×
+              </button>
+            )}
           </div>
         )}
         <div className="spacer" />
@@ -181,6 +285,34 @@ export default function App() {
       </header>
 
       {opening && <div className="banner">Opening {opening}… (decoding sounds)</div>}
+
+      {missing && !opening && (
+        <div className="overlay">
+          <section className="dialog" role="dialog" aria-labelledby="missing-title">
+            <h2 id="missing-title">Media not found</h2>
+            <p>
+              <strong>{baseName(missing.path)}</strong>: {missing.error.message}
+            </p>
+            <ul className="missing">
+              {missing.error.missing.slice(0, 8).map((m) => (
+                <li key={m}>{m}</li>
+              ))}
+              {missing.error.missing.length > 8 && <li className="muted">and {missing.error.missing.length - 8} more</li>}
+            </ul>
+            <p className="muted small">
+              The folder stands for the show's media folder: a cue's <code>media/door.wav</code> is found as{" "}
+              <code>door.wav</code> in it, then as <code>media/door.wav</code>, then by its file name alone. Files not
+              there are looked for beside the show.
+            </p>
+            <div className="dialog-buttons">
+              <button onClick={() => setMissing(null)}>Cancel</button>
+              <button className="primary" onClick={() => chooseMediaFolder(missing.path, missing.error.folder)}>
+                Choose media folder…
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
 
       {!show && !opening && (
         <main className="empty">

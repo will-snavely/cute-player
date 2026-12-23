@@ -7,8 +7,8 @@
 
 use cute_audio::mixer::mixer;
 use cute_audio::output::{self, Output};
-use cute_audio::{Clip, Player, Routing, engine_for, load_media};
-use cute_engine::show::{ContinueMode, Cue, CueKind};
+use cute_audio::{Clip, MediaFiles, Player, Routing, engine_for, load_media};
+use cute_engine::show::{ContinueMode, Cue, CueKind, Show};
 use cute_engine::{Event, EventKind};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -24,8 +24,9 @@ const TICK: Duration = Duration::from_millis(2);
 const STATUS_EVERY: Duration = Duration::from_millis(33);
 
 pub enum Command {
+    /// Swap in a loaded show: the old one stops only once this one is ready.
     Open {
-        path: PathBuf,
+        loaded: Box<Loaded>,
         device: Option<String>,
         reply: Sender<Result<ShowView, String>>,
     },
@@ -43,10 +44,91 @@ pub enum Command {
     },
 }
 
+/// A show read and its sounds decoded, off the control thread (decoding takes a while).
+pub struct Loaded {
+    show: Show,
+    clips: HashMap<String, Arc<Clip>>,
+    path: PathBuf,
+    media_folder: Option<PathBuf>,
+}
+
+/// Why a show didn't open.
+#[derive(Serialize, Clone, Debug)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum OpenError {
+    /// Some sounds weren't found: a media folder may help.
+    MissingMedia {
+        message: String,
+        /// "cue 3 \"Door\": media/door.wav", one per file.
+        missing: Vec<String>,
+        /// The folder that was searched, if any.
+        folder: Option<String>,
+    },
+    Failed {
+        message: String,
+    },
+}
+
+impl From<String> for OpenError {
+    fn from(message: String) -> OpenError {
+        OpenError::Failed { message }
+    }
+}
+
+/// Read a show and decode its sounds, looking in `media_folder` first.
+pub fn load(path: &Path, media_folder: Option<PathBuf>) -> Result<Loaded, OpenError> {
+    let show = cute_engine::load_file(path).map_err(|e| e.to_string())?;
+    if show.cue_lists.is_empty() {
+        return Err("the show has no cue lists".to_string().into());
+    }
+    if let Some(f) = &media_folder
+        && !f.is_dir()
+    {
+        return Err(format!("the media folder {} isn't there", f.display()).into());
+    }
+    let files = MediaFiles::new(&show, path).with_folder(media_folder.clone());
+    let mut missing = Vec::new();
+    for cue in show.walk() {
+        if let Some(p) = cue.playback() {
+            let file = show.media_path(&p.media);
+            if files.resolve(&file).is_err() {
+                missing.push(format!("{}: {file}", cue.label()));
+            }
+        }
+    }
+    if !missing.is_empty() {
+        let message = match &media_folder {
+            Some(f) => format!(
+                "{} sound file(s) aren't in {} or beside the show.",
+                missing.len(),
+                f.display()
+            ),
+            None => format!(
+                "{} sound file(s) aren't beside the show. Choose the folder that holds them.",
+                missing.len()
+            ),
+        };
+        return Err(OpenError::MissingMedia {
+            message,
+            missing,
+            folder: media_folder.map(|f| f.display().to_string()),
+        });
+    }
+    let clips = load_media(&show, &files).map_err(|errors| errors.join("\n"))?;
+    Ok(Loaded {
+        show,
+        clips,
+        path: path.to_path_buf(),
+        media_folder,
+    })
+}
+
 #[derive(Serialize, Clone)]
 pub struct ShowView {
     pub title: String,
     pub path: String,
+    /// The chosen media folder (None: media is beside the show).
+    pub media_folder: Option<String>,
     pub device: String,
     pub rate: u32,
     pub channels: usize,
@@ -152,13 +234,13 @@ fn run(app: AppHandle, rx: Receiver<Command>) {
 fn handle(app: &AppHandle, live: &mut Option<Live>, command: Command) {
     let result = match command {
         Command::Open {
-            path,
+            loaded,
             device,
             reply,
         } => {
             // Let the old show's device go first: some systems allow one stream.
             *live = None;
-            let opened = open(&path, device.as_deref());
+            let opened = open(*loaded, device.as_deref());
             let view = opened.map(|(new, view)| {
                 *live = Some(new);
                 view
@@ -198,21 +280,25 @@ fn handle(app: &AppHandle, live: &mut Option<Live>, command: Command) {
     }
 }
 
-fn open(path: &Path, device: Option<&str>) -> Result<(Live, ShowView), String> {
-    let show = cute_engine::load_file(path).map_err(|e| e.to_string())?;
+fn open(loaded: Loaded, device: Option<&str>) -> Result<(Live, ShowView), String> {
+    let Loaded {
+        show,
+        clips,
+        path,
+        media_folder,
+    } = loaded;
     let first_list = show
         .cue_lists
         .first()
         .map(|l| l.id.clone())
         .ok_or("the show has no cue lists")?;
-    let base = path.parent().unwrap_or(Path::new("."));
-    let clips = load_media(&show, base).map_err(|errors| errors.join("\n"))?;
     let (dev, rate, channels) = output::open_device(device)?;
     let (routing, mut warnings) = Routing::for_show(&show, channels);
     warnings.extend(Player::silent_cues(&show));
     let mut view = ShowView {
         title: show.title.clone(),
         path: path.display().to_string(),
+        media_folder: media_folder.map(|f| f.display().to_string()),
         device: String::new(),
         rate,
         channels,

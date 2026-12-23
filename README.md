@@ -58,6 +58,12 @@ Open a show (or drop it on the window), and run it:
 - Running cues show elapsed and remaining time; each can be paused or
   stopped. Problems found while loading (missing outputs, cues that aren't
   played yet) are listed before the show starts.
+- **Media folder:** if a show's sounds aren't beside it, the app asks for
+  the folder that holds them (or use **Media folder…** in the top bar). The
+  folder stands for the show's `media_dir`, as in cute's editor: a cue's
+  `media/door.wav` is found as `door.wav` in it, then as `media/door.wav`,
+  then by file name alone; anything not there is looked for beside the
+  show. The app remembers the folder for each show.
 
 One control thread owns the engine and the sound device, as the command line
 does; the window only sends it commands and draws what it reports (about 30
@@ -75,7 +81,9 @@ cargo run -p cute-player-cli -- render show.yaml out.wav --do "0 go main" --do "
 cargo run -p cute-player-cli -- devices
 ```
 
-Fetch media with cute first: `cute media fetch show.yaml`.
+Fetch media with cute first (`cute media fetch show.yaml`), or point at the
+folder holding it: `check`, `run` and `render` take `--media FOLDER`, which
+finds files the same way as the app's media folder (below).
 
 The desktop app also needs Node.js:
 

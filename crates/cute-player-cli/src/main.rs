@@ -23,13 +23,17 @@ const USAGE: &str = "usage:
                                        start, stop, pause, resume or stop_all
                                        (default: one GO at 0 on the first list)
   cute-player devices                  list sound outputs
-  cute-player conformance <folder>     run cute's conformance cases";
+  cute-player conformance <folder>     run cute's conformance cases
+
+  check, run and render take --media FOLDER: the folder holding the show's
+  media (it stands for the show's media_dir; files not found there are looked
+  for beside the show).";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     match words.as_slice() {
-        ["check", path] => check(Path::new(path)),
+        ["check", path, options @ ..] => check(Path::new(path), options),
         ["run", path, options @ ..] => live::run(Path::new(path), options),
         ["render", path, out, options @ ..] => {
             live::render(Path::new(path), Path::new(out), options)
@@ -47,7 +51,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn check(path: &Path) -> ExitCode {
+fn check(path: &Path, options: &[&str]) -> ExitCode {
     let show = match cute_engine::load_file(path) {
         Ok(show) => show,
         Err(e) => {
@@ -67,20 +71,27 @@ fn check(path: &Path) -> ExitCode {
         cues.len()
     );
 
-    let base = path.parent().unwrap_or(Path::new("."));
+    let files = match live::media_files(&show, path, options) {
+        Ok(files) => files,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(2);
+        }
+    };
     let mut missing = 0;
     for cue in &cues {
         if let Some(media) = cue.media() {
             let file = show.media_path(media);
-            let present = base.join(&file).is_file();
-            if !present {
-                missing += 1;
+            match files.resolve(&file) {
+                Ok(found) if files.folder.is_some() => {
+                    println!("  ok      {}: {file} ({})", cue.label(), found.display())
+                }
+                Ok(_) => println!("  ok      {}: {file}", cue.label()),
+                Err(_) => {
+                    missing += 1;
+                    println!("  MISSING {}: {file}", cue.label());
+                }
             }
-            println!(
-                "  {} {}: {file}",
-                if present { "ok     " } else { "MISSING" },
-                cue.label()
-            );
         }
     }
 
@@ -115,7 +126,10 @@ fn check(path: &Path) -> ExitCode {
         }
     }
     if missing > 0 {
-        println!("{missing} media file(s) missing; run `cute media fetch` next to the show.");
+        println!(
+            "{missing} media file(s) missing: run `cute media fetch` next to the show, \
+             or point at the media with --media FOLDER."
+        );
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS

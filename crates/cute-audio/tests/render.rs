@@ -1,7 +1,7 @@
 //! A show rendered to samples: what is heard, and exactly when.
 
 use cute_audio::render::{Action, render};
-use cute_audio::{decode_file, load_media, write_wav};
+use cute_audio::{MediaFiles, decode_file, load_media, write_wav};
 use cute_engine::load_str;
 use std::path::{Path, PathBuf};
 
@@ -21,7 +21,7 @@ fn media(name: &str, files: &[(&str, &[f32])]) -> PathBuf {
 
 fn run(dir: &Path, yaml: &str, script: &[(f64, Action)], length: f64) -> Vec<f32> {
     let show = load_str(yaml).unwrap();
-    let clips = load_media(&show, dir).unwrap();
+    let clips = load_media(&show, &MediaFiles::new(&show, &dir.join("show.yaml"))).unwrap();
     render(show, clips, script, RATE, 2, Some(length))
         .unwrap()
         .samples
@@ -131,6 +131,29 @@ fn missing_media_names_the_cue() {
         "cute: 1\ncue_lists: [{id: main, cues: [{type: audio, id: a, number: 4, file: nope.wav}]}]",
     )
     .unwrap();
-    let errors = load_media(&show, Path::new("/nonexistent")).unwrap_err();
-    assert!(errors[0].starts_with("cue 4: can't open"), "{errors:?}");
+    let files = MediaFiles::new(&show, Path::new("/nonexistent/show.yaml"));
+    let errors = load_media(&show, &files).unwrap_err();
+    assert!(
+        errors[0].starts_with("cue 4: nope.wav not found (looked in /nonexistent/nope.wav"),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn a_chosen_media_folder_stands_for_media_dir() {
+    // The show says media/beep.wav; the sound sits in a folder somewhere else.
+    let elsewhere = media("folder", &[("beep.wav", &[0.5, 0.5])]);
+    let show = load_str(
+        "cute: 1\ncue_lists: [{id: main, cues: [{type: audio, id: a, file: media/beep.wav}]}]",
+    )
+    .unwrap();
+    let beside = MediaFiles::new(&show, Path::new("/nonexistent/show.yaml"));
+    assert!(load_media(&show, &beside).is_err());
+    let files = beside.with_folder(Some(elsewhere.clone()));
+    let clips = load_media(&show, &files).unwrap();
+    assert_eq!(clips["a"].length(), 1.0);
+    assert_eq!(
+        files.resolve("media/beep.wav").unwrap(),
+        elsewhere.join("beep.wav")
+    );
 }

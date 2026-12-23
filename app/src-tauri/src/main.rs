@@ -6,7 +6,7 @@
 
 mod control;
 
-use control::{Command, ShowView};
+use control::{Command, OpenError, ShowView};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Sender};
@@ -33,22 +33,26 @@ struct Device {
     default: bool,
 }
 
-/// Load a show, decode its sounds and open the device. Runs off the main thread.
+/// Load a show and decode its sounds (here, off the main and control threads),
+/// then hand it to the control thread, which opens the device. A show already
+/// open keeps playing until the new one is ready.
 #[tauri::command(async)]
 fn open_show(
     control: State<'_, Control>,
     path: String,
     device: Option<String>,
-) -> Result<ShowView, String> {
+    media_folder: Option<String>,
+) -> Result<ShowView, OpenError> {
+    let loaded = control::load(&PathBuf::from(path), media_folder.map(PathBuf::from))?;
     let (reply, answer) = mpsc::channel();
     control.send(Command::Open {
-        path: PathBuf::from(path),
+        loaded: Box::new(loaded),
         device,
         reply,
     })?;
-    answer
+    Ok(answer
         .recv()
-        .map_err(|_| "the player stopped while opening the show".to_string())?
+        .map_err(|_| "the player stopped while opening the show".to_string())??)
 }
 
 #[tauri::command]

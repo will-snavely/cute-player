@@ -3,12 +3,12 @@
 use cute_audio::mixer::mixer;
 use cute_audio::output;
 use cute_audio::render::{Action, render as render_show};
-use cute_audio::{Player, Routing, engine_for, load_media, write_wav};
+use cute_audio::{MediaFiles, Player, Routing, engine_for, load_media, write_wav};
 use cute_engine::show::Show;
 use cute_engine::{Event, EventKind};
 use std::collections::HashMap;
 use std::io::BufRead;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::mpsc;
@@ -49,12 +49,27 @@ fn fail(message: impl std::fmt::Display) -> ExitCode {
     ExitCode::FAILURE
 }
 
+/// Where the show's media is: beside it, or in the `--media` folder.
+pub fn media_files(show: &Show, path: &Path, args: &[&str]) -> Result<MediaFiles, String> {
+    let opts = options(args)?;
+    let folder = opts.get("media").and_then(|v| v.last()).map(PathBuf::from);
+    if let Some(f) = &folder
+        && !f.is_dir()
+    {
+        return Err(format!("--media: {} isn't a folder", f.display()));
+    }
+    Ok(MediaFiles::new(show, path).with_folder(folder))
+}
+
 /// Load a show and decode its sounds, saying how long it took.
-fn load(path: &Path) -> Result<(Show, HashMap<String, Arc<cute_audio::Clip>>), String> {
+fn load(
+    path: &Path,
+    args: &[&str],
+) -> Result<(Show, HashMap<String, Arc<cute_audio::Clip>>), String> {
     let show = cute_engine::load_file(path).map_err(|e| e.to_string())?;
     let started = Instant::now();
-    let base = path.parent().unwrap_or(Path::new("."));
-    let clips = load_media(&show, base).map_err(|errors| errors.join("\n       "))?;
+    let files = media_files(&show, path, args)?;
+    let clips = load_media(&show, &files).map_err(|errors| errors.join("\n       "))?;
     if !clips.is_empty() {
         let seconds: f64 = clips.values().map(|c| c.length()).sum();
         println!(
@@ -111,7 +126,7 @@ pub fn devices() -> ExitCode {
 pub fn render(path: &Path, out: &Path, args: &[&str]) -> ExitCode {
     let result = (|| -> Result<(), String> {
         let opts = options(args)?;
-        let (show, clips) = load(path)?;
+        let (show, clips) = load(path, args)?;
         let mut script = Vec::new();
         for step in opts.get("do").into_iter().flatten() {
             let words: Vec<&str> = step.split_whitespace().collect();
@@ -175,7 +190,7 @@ const HELP: &str = "  Enter / go [list]   GO (on the first list, or the one name
 pub fn run(path: &Path, args: &[&str]) -> ExitCode {
     let result = (|| -> Result<(), String> {
         let opts = options(args)?;
-        let (show, clips) = load(path)?;
+        let (show, clips) = load(path, args)?;
         let first_list = show
             .cue_lists
             .first()

@@ -5,11 +5,11 @@
 //! that a GO is heard `lookahead` after it is pressed.
 
 use crate::decode::{Clip, decode_file};
+use crate::media::MediaFiles;
 use crate::mixer::{Command, Gains, Garbage, VoiceId};
 use cute_engine::show::{CueKind, Show};
 use cute_engine::{Engine, EngineError, Event, EventKind, MediaInfo, Values};
 use std::collections::HashMap;
-use std::path::Path;
 use std::sync::Arc;
 
 pub const LOOKAHEAD: f64 = 0.02;
@@ -111,7 +111,10 @@ impl Routing {
 }
 
 /// Decode every sound the show plays, by cue id. Errors name the cue and file.
-pub fn load_media(show: &Show, base: &Path) -> Result<HashMap<String, Arc<Clip>>, Vec<String>> {
+pub fn load_media(
+    show: &Show,
+    files: &MediaFiles,
+) -> Result<HashMap<String, Arc<Clip>>, Vec<String>> {
     let mut by_path: HashMap<String, Arc<Clip>> = HashMap::new();
     let mut clips = HashMap::new();
     let mut errors = Vec::new();
@@ -122,7 +125,7 @@ pub fn load_media(show: &Show, base: &Path) -> Result<HashMap<String, Arc<Clip>>
         let path = show.media_path(&playback.media);
         let clip = match by_path.get(&path) {
             Some(clip) => clip.clone(),
-            None => match decode_file(&base.join(&path)) {
+            None => match files.resolve(&path).and_then(|file| decode_file(&file)) {
                 Ok(clip) => {
                     let clip = Arc::new(clip);
                     by_path.insert(path.clone(), clip.clone());
