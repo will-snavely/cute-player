@@ -69,6 +69,11 @@ sudo apt install pkg-config libasound2-dev \
   libwebkit2gtk-4.1-dev libssl-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev
 ```
 
+**Windows, built from WSL or Linux:** `sudo apt install mingw-w64`, then
+`scripts/build-windows.sh /mnt/c/Users/<you>/cute-player` builds a
+self-contained `cute-player.exe` (only system DLLs) and copies it there. It
+plays through WASAPI, so this is the way to test on real Windows audio.
+
 **WSL:** sound goes to Windows through WSLg's PulseAudio server. Install
 the ALSA plugin for it and make it the default:
 
