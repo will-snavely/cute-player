@@ -114,6 +114,39 @@ fn pausing_a_rate_fade_holds_the_rate_it_had() {
 }
 
 #[test]
+fn status_reports_elapsed_and_length() {
+    let mut e = engine(
+        "cute: 1\ncue_lists: [{id: main, cues: [
+           {type: audio, id: p, file: b.wav, pre_wait: 1},
+           {type: wait, id: w, duration: 4},
+           {type: fade, id: r, target: p, rate: 2, duration: 2, curve: linear}]}]",
+        10.0,
+    );
+    e.start("p").unwrap();
+    e.start("w").unwrap();
+    e.advance(0.5).unwrap();
+    let s = e.status();
+    assert_eq!((s[0].cue.as_str(), s[0].acting), ("p", false));
+    assert!((s[0].elapsed + 0.5).abs() < 1e-9);
+    assert_eq!(s[0].duration, None);
+    assert_eq!((s[1].cue.as_str(), s[1].duration), ("w", Some(4.0)));
+
+    e.advance(3.0).unwrap();
+    let p = &e.status()[0];
+    assert!(p.acting && (p.elapsed - 2.0).abs() < 1e-9);
+    assert!((p.duration.unwrap() - 10.0).abs() < 1e-9);
+
+    // Rate 1 -> 2 over t=3..5 plays 3 file seconds: 5 by t=5, then 5 left at 2x is 2.5 s.
+    e.start("r").unwrap();
+    e.advance(5.0).unwrap();
+    e.pause("p").unwrap();
+    let p = e.status()[0].clone();
+    assert!(p.paused);
+    assert!((p.elapsed - 4.0).abs() < 1e-9);
+    assert!((p.duration.unwrap() - 6.5).abs() < 1e-9, "{p:?}");
+}
+
+#[test]
 fn stopping_a_cue_list_stops_its_cues_and_continues() {
     let mut e = engine(
         "cute: 1\ncue_lists: [{id: main, cues: [

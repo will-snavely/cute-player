@@ -1,0 +1,345 @@
+//! The control thread: owns the show's engine, mixer queue and sound device.
+//!
+//! The engine and the device stream can't move between threads, so everything
+//! about a running show lives here. The window talks to it over a channel, and
+//! hears back through events: `cue-event` for each thing that happens, `status`
+//! about 30 times a second, `player-error` for problems.
+
+use cute_audio::mixer::mixer;
+use cute_audio::output::{self, Output};
+use cute_audio::{Clip, Player, Routing, engine_for, load_media};
+use cute_engine::show::{ContinueMode, Cue, CueKind};
+use cute_engine::{Event, EventKind};
+use serde::Serialize;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter};
+
+/// How far ahead of what's heard the engine runs.
+const LOOKAHEAD: f64 = 0.05;
+const TICK: Duration = Duration::from_millis(2);
+const STATUS_EVERY: Duration = Duration::from_millis(33);
+
+pub enum Command {
+    Open {
+        path: PathBuf,
+        device: Option<String>,
+        reply: Sender<Result<ShowView, String>>,
+    },
+    Close,
+    /// GO on a list (the first if none).
+    Go(Option<String>),
+    Start(String),
+    Stop(String),
+    StopAll,
+    Pause(String),
+    Resume(String),
+    Standby {
+        list: String,
+        cue: Option<String>,
+    },
+}
+
+#[derive(Serialize, Clone)]
+pub struct ShowView {
+    pub title: String,
+    pub path: String,
+    pub device: String,
+    pub rate: u32,
+    pub channels: usize,
+    pub lists: Vec<ListView>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Serialize, Clone)]
+pub struct ListView {
+    pub id: String,
+    pub name: String,
+    pub cues: Vec<CueView>,
+}
+
+/// A cue as a row of the cue list (groups' cues follow them, one level deeper).
+#[derive(Serialize, Clone)]
+pub struct CueView {
+    pub id: String,
+    pub number: String,
+    pub name: String,
+    pub kind: &'static str,
+    pub depth: usize,
+    pub armed: bool,
+    pub pre_wait: f64,
+    pub post_wait: f64,
+    #[serde(rename = "continue")]
+    pub continue_mode: &'static str,
+    /// The action's length when it can be known ahead: None for loops, groups and so on.
+    pub duration: Option<f64>,
+    pub target: Option<String>,
+}
+
+#[derive(Serialize, Clone)]
+struct EventView {
+    at: f64,
+    cue: Option<String>,
+    list: Option<String>,
+    kind: &'static str,
+}
+
+#[derive(Serialize, Clone)]
+struct RunView {
+    cue: String,
+    list: String,
+    paused: bool,
+    acting: bool,
+    stopping: bool,
+    elapsed: f64,
+    duration: Option<f64>,
+}
+
+#[derive(Serialize, Clone)]
+struct StatusView {
+    /// Show time, as heard.
+    now: f64,
+    playheads: Vec<(String, Option<String>)>,
+    running: Vec<RunView>,
+}
+
+struct Live {
+    player: Player,
+    output: Output,
+    first_list: String,
+}
+
+pub fn spawn(app: AppHandle) -> Sender<Command> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("cute-control".into())
+        .spawn(move || run(app, rx))
+        .expect("starting the control thread");
+    tx
+}
+
+fn run(app: AppHandle, rx: Receiver<Command>) {
+    let mut live: Option<Live> = None;
+    let mut last_status = Instant::now();
+    loop {
+        match rx.recv_timeout(TICK) {
+            Ok(command) => handle(&app, &mut live, command),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+        // Commands that came in together are handled before the next tick.
+        while let Ok(command) = rx.try_recv() {
+            handle(&app, &mut live, command);
+        }
+        let Some(show) = live.as_mut() else { continue };
+        match show.player.tick(show.output.frame()) {
+            Ok(events) => send_events(&app, &events),
+            Err(e) => {
+                let _ = app.emit("player-error", e.to_string());
+                show.player.engine.stop_all();
+            }
+        }
+        if last_status.elapsed() >= STATUS_EVERY {
+            last_status = Instant::now();
+            let _ = app.emit("status", status(show));
+        }
+    }
+}
+
+fn handle(app: &AppHandle, live: &mut Option<Live>, command: Command) {
+    let result = match command {
+        Command::Open {
+            path,
+            device,
+            reply,
+        } => {
+            // Let the old show's device go first: some systems allow one stream.
+            *live = None;
+            let opened = open(&path, device.as_deref());
+            let view = opened.map(|(new, view)| {
+                *live = Some(new);
+                view
+            });
+            let _ = reply.send(view);
+            return;
+        }
+        Command::Close => {
+            *live = None;
+            return;
+        }
+        _ if live.is_none() => Err("no show is open".to_string()),
+        command => {
+            let show = live.as_mut().expect("checked above");
+            let engine = &mut show.player.engine;
+            let done = match command {
+                Command::Go(list) => engine.go(list.as_deref().unwrap_or(&show.first_list)),
+                Command::Start(id) => engine.start(&id),
+                Command::Stop(id) => engine.stop(&id),
+                Command::StopAll => {
+                    engine.stop_all();
+                    Ok(())
+                }
+                Command::Pause(id) => engine.pause(&id),
+                Command::Resume(id) => engine.resume(&id),
+                Command::Standby { list, cue } => engine.set_playhead(&list, cue.as_deref()),
+                Command::Open { .. } | Command::Close => unreachable!("handled above"),
+            };
+            let events = show.player.sync();
+            send_events(app, &events);
+            let _ = app.emit("status", status(show));
+            done.map_err(|e| e.to_string())
+        }
+    };
+    if let Err(e) = result {
+        let _ = app.emit("player-error", e);
+    }
+}
+
+fn open(path: &Path, device: Option<&str>) -> Result<(Live, ShowView), String> {
+    let show = cute_engine::load_file(path).map_err(|e| e.to_string())?;
+    let first_list = show
+        .cue_lists
+        .first()
+        .map(|l| l.id.clone())
+        .ok_or("the show has no cue lists")?;
+    let base = path.parent().unwrap_or(Path::new("."));
+    let clips = load_media(&show, base).map_err(|errors| errors.join("\n"))?;
+    let (dev, rate, channels) = output::open_device(device)?;
+    let (routing, mut warnings) = Routing::for_show(&show, channels);
+    warnings.extend(Player::silent_cues(&show));
+    let mut view = ShowView {
+        title: show.title.clone(),
+        path: path.display().to_string(),
+        device: String::new(),
+        rate,
+        channels,
+        lists: show
+            .cue_lists
+            .iter()
+            .map(|l| ListView {
+                id: l.id.clone(),
+                name: l.name.clone(),
+                cues: rows(&l.cues, 0, &clips),
+            })
+            .collect(),
+        warnings,
+    };
+    let engine = engine_for(show, &clips).map_err(|e| e.to_string())?;
+    let (mix, commands, garbage) = mixer(rate, channels);
+    let mut player = Player::new(engine, clips, routing, rate, commands, garbage);
+    player.lookahead = LOOKAHEAD;
+    let output = output::start(dev, mix)?;
+    view.device = output.name.clone();
+    Ok((
+        Live {
+            player,
+            output,
+            first_list,
+        },
+        view,
+    ))
+}
+
+fn rows(cues: &[Cue], depth: usize, clips: &HashMap<String, Arc<Clip>>) -> Vec<CueView> {
+    let mut out = Vec::new();
+    for cue in cues {
+        let (duration, target) = match &cue.kind {
+            CueKind::Memo => (Some(0.0), None),
+            CueKind::Wait { duration } => (Some(*duration), None),
+            CueKind::Fade(f) => (Some(f.duration), Some(f.target.clone())),
+            CueKind::Start { target } | CueKind::Stop { target } | CueKind::Pause { target } => {
+                (Some(0.0), Some(target.clone()))
+            }
+            CueKind::Audio(_) | CueKind::Video { .. } => {
+                let p = cue.playback().expect("a playback cue");
+                let length = clips.get(&cue.id).map(|c| c.length());
+                let duration = length.filter(|_| !p.looped).map(|len| {
+                    let pass = (p.end.unwrap_or(len).min(len) - p.start).max(0.0);
+                    pass * f64::from(p.play_count.max(1)) / p.rate
+                });
+                (duration, None)
+            }
+            _ => (None, None),
+        };
+        out.push(CueView {
+            id: cue.id.clone(),
+            number: cue.number.clone(),
+            name: cue.name.clone(),
+            kind: cue.kind.type_name(),
+            depth,
+            armed: cue.armed,
+            pre_wait: cue.pre_wait,
+            post_wait: cue.post_wait,
+            continue_mode: match cue.continue_mode {
+                ContinueMode::None => "none",
+                ContinueMode::AutoContinue => "auto_continue",
+                ContinueMode::AutoFollow => "auto_follow",
+            },
+            duration,
+            target,
+        });
+        out.extend(rows(cue.children(), depth + 1, clips));
+    }
+    out
+}
+
+fn kind_name(kind: &EventKind) -> &'static str {
+    match kind {
+        EventKind::Start => "start",
+        EventKind::Action => "action",
+        EventKind::End => "end",
+        EventKind::Stopped => "stopped",
+        EventKind::Paused => "paused",
+        EventKind::Resumed => "resumed",
+        EventKind::Playhead => "playhead",
+        EventKind::Values(_) => "values",
+    }
+}
+
+fn send_events(app: &AppHandle, events: &[Event]) {
+    for e in events {
+        if matches!(e.kind, EventKind::Values(_)) {
+            continue;
+        }
+        let _ = app.emit(
+            "cue-event",
+            EventView {
+                at: e.at,
+                cue: e.cue.clone(),
+                list: e.list.clone(),
+                kind: kind_name(&e.kind),
+            },
+        );
+    }
+}
+
+fn status(live: &Live) -> StatusView {
+    let engine = &live.player.engine;
+    let heard = live.output.frame() as f64 / f64::from(live.player.rate);
+    // The engine runs a little ahead of the speakers: show what's heard.
+    let behind = (engine.now - heard).max(0.0);
+    StatusView {
+        now: heard,
+        playheads: engine.playheads.clone(),
+        running: engine
+            .status()
+            .into_iter()
+            .map(|s| RunView {
+                elapsed: if s.paused {
+                    s.elapsed
+                } else {
+                    s.elapsed - behind
+                },
+                cue: s.cue,
+                list: s.list,
+                paused: s.paused,
+                acting: s.acting,
+                stopping: s.stopping,
+                duration: s.duration,
+            })
+            .collect(),
+    }
+}

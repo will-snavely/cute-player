@@ -1,0 +1,339 @@
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { onCueEvent, onError, onStatus, player, type CueRow, type Run, type ShowView, type Status } from "./api";
+
+/** m:ss.t, or h:mm:ss.t past an hour. */
+export function clock(seconds: number): string {
+  const sign = seconds < 0 ? "-" : "";
+  const t = Math.abs(seconds);
+  const tenths = Math.floor(t * 10) % 10;
+  const s = Math.floor(t) % 60;
+  const m = Math.floor(t / 60) % 60;
+  const h = Math.floor(t / 3600);
+  const ss = String(s).padStart(2, "0");
+  return h > 0 ? `${sign}${h}:${String(m).padStart(2, "0")}:${ss}.${tenths}` : `${sign}${m}:${ss}.${tenths}`;
+}
+
+function label(cue: CueRow | undefined, id: string): string {
+  if (!cue) return id;
+  if (cue.number && cue.name) return `${cue.number}  ${cue.name}`;
+  return cue.name || (cue.number ? `cue ${cue.number}` : `${cue.kind} ${cue.id}`);
+}
+
+const CONTINUE: Record<string, string> = { none: "", auto_continue: "→ continue", auto_follow: "↓ follow" };
+
+interface Notice {
+  id: number;
+  text: string;
+}
+
+export default function App() {
+  const [show, setShow] = useState<ShowView | null>(null);
+  const [status, setStatus] = useState<Status | null>(null);
+  const [listId, setListId] = useState<string | null>(null);
+  const [opening, setOpening] = useState<string | null>(null);
+  const [notices, setNotices] = useState<Notice[]>([]);
+  const [log, setLog] = useState<string[]>([]);
+  const [showWarnings, setShowWarnings] = useState(true);
+  const noticeId = useRef(0);
+  const showRef = useRef<ShowView | null>(null);
+  showRef.current = show;
+
+  const notify = useCallback((text: string) => {
+    const id = ++noticeId.current;
+    setNotices((n) => [...n.slice(-4), { id, text }]);
+    setTimeout(() => setNotices((n) => n.filter((x) => x.id !== id)), 8000);
+  }, []);
+
+  const cues = useMemo(() => {
+    const byId = new Map<string, CueRow>();
+    for (const l of show?.lists ?? []) for (const c of l.cues) byId.set(c.id, c);
+    return byId;
+  }, [show]);
+
+  useEffect(() => {
+    const off = [
+      onStatus(setStatus),
+      onError(notify),
+      onCueEvent((e) => {
+        if (e.kind === "action" || e.kind === "playhead" || !e.cue) return;
+        const s = showRef.current;
+        const row = s?.lists.flatMap((l) => l.cues).find((c) => c.id === e.cue);
+        setLog((l) => [...l.slice(-199), `${clock(e.at)}  ${e.kind.padEnd(8)} ${label(row, e.cue!)}`]);
+      }),
+    ];
+    return () => off.forEach((p) => p.then((f) => f()));
+  }, [notify]);
+
+  const load = useCallback(
+    async (path: string) => {
+      setOpening(path);
+      try {
+        const view = await player.open(path);
+        setShow(view);
+        setListId(view.lists[0]?.id ?? null);
+        setStatus(null);
+        setLog([]);
+        setShowWarnings(true);
+      } catch (e) {
+        notify(String(e));
+      } finally {
+        setOpening(null);
+      }
+    },
+    [notify],
+  );
+
+  const chooseFile = useCallback(async () => {
+    const path = await openDialog({
+      multiple: false,
+      directory: false,
+      filters: [{ name: "cute show", extensions: ["yaml", "yml", "json"] }],
+    });
+    if (typeof path === "string") await load(path);
+  }, [load]);
+
+  // A show named on the command line. (Strict mode runs effects twice in dev: once is enough.)
+  const askedInitial = useRef(false);
+  useEffect(() => {
+    if (askedInitial.current) return;
+    askedInitial.current = true;
+    void player.initial().then((path) => {
+      if (path) void load(path);
+    });
+  }, [load]);
+
+  // Drop a show file on the window to open it.
+  useEffect(() => {
+    const off = getCurrentWebview().onDragDropEvent((e) => {
+      if (e.payload.type === "drop" && e.payload.paths.length > 0) void load(e.payload.paths[0]);
+    });
+    return () => void off.then((f) => f());
+  }, [load]);
+
+  const list = show?.lists.find((l) => l.id === listId) ?? show?.lists[0] ?? null;
+  const playhead = list ? (status?.playheads.find(([l]) => l === list.id)?.[1] ?? list.cues[0]?.id ?? null) : null;
+  const running = new Map<string, Run>((status?.running ?? []).map((r) => [r.cue, r]));
+  const call = useCallback((p: Promise<void>) => void p.catch((e) => notify(String(e))), [notify]);
+
+  const go = useCallback(() => list && call(player.go(list.id)), [list, call]);
+  const stopAll = useCallback(() => show && call(player.stopAll()), [show, call]);
+  const moveStandby = useCallback(
+    (by: number) => {
+      if (!list || list.cues.length === 0) return;
+      const i = list.cues.findIndex((c) => c.id === playhead);
+      const next = i < 0 ? 0 : Math.min(list.cues.length - 1, Math.max(0, i + by));
+      call(player.standby(list.id, list.cues[next].id));
+    },
+    [list, playhead, call],
+  );
+
+  // The operator's keys. Space is taken before buttons see it, so a focused
+  // button never turns GO into a click on itself.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+      if (e.key === " " && !e.repeat) {
+        e.preventDefault();
+        go();
+      } else if (e.key === " ") {
+        e.preventDefault();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        stopAll();
+      } else if (e.key === "ArrowDown") {
+        e.preventDefault();
+        moveStandby(1);
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        moveStandby(-1);
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "o") {
+        e.preventDefault();
+        void chooseFile();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [go, stopAll, moveStandby, chooseFile]);
+
+  const standbyRow = playhead ? cues.get(playhead) : undefined;
+
+  return (
+    <div className="app">
+      <header className="topbar">
+        <h1>
+          <img className="logo" src="./logo-64.png" alt="" /> cute player
+        </h1>
+        <button onClick={chooseFile} disabled={opening !== null} title="Open a show (Ctrl+O)">
+          Open show…
+        </button>
+        {show && (
+          <div className="showinfo">
+            <strong>{show.title || show.path.split(/[\\/]/).pop()}</strong>
+            <span className="muted">
+              {show.device} · {show.channels} ch · {show.rate} Hz
+            </span>
+          </div>
+        )}
+        <div className="spacer" />
+        {status && <div className="showclock">{clock(status.now)}</div>}
+      </header>
+
+      {opening && <div className="banner">Opening {opening}… (decoding sounds)</div>}
+
+      {!show && !opening && (
+        <main className="empty">
+          <img src="./logo-64.png" alt="" width={64} height={64} />
+          <p>Open a cute show (.yaml, .yml or .json), or drop one on this window.</p>
+          <button className="primary" onClick={chooseFile}>
+            Open show…
+          </button>
+        </main>
+      )}
+
+      {show && list && (
+        <main className="stage">
+          <section className="controls">
+            <button className="go" onClick={go} disabled={!playhead} title="GO (Space)">
+              <span className="go-word">GO</span>
+              <span className="go-next">{playhead ? label(standbyRow, playhead) : "end of list"}</span>
+            </button>
+            <button className="stopall" onClick={stopAll} title="Stop all (Esc; twice: at once)">
+              Stop all
+            </button>
+            <div className="keys muted">
+              Space GO · Esc stop all · ↑↓ standby · click a cue to stand it by
+            </div>
+          </section>
+
+          {show.lists.length > 1 && (
+            <nav className="tabs">
+              {show.lists.map((l) => (
+                <button key={l.id} className={l.id === list.id ? "tab active" : "tab"} onClick={() => setListId(l.id)}>
+                  {l.name || l.id}
+                </button>
+              ))}
+            </nav>
+          )}
+
+          {show.warnings.length > 0 && showWarnings && (
+            <section className="warnings">
+              <button className="close" onClick={() => setShowWarnings(false)} aria-label="Hide warnings">
+                ×
+              </button>
+              <strong>Before the show</strong>
+              <ul>
+                {show.warnings.map((w, i) => (
+                  <li key={i}>{w}</li>
+                ))}
+              </ul>
+            </section>
+          )}
+
+          <div className="panes">
+            <section className="cuelist">
+              <table>
+                <thead>
+                  <tr>
+                    <th className="mark" />
+                    <th>#</th>
+                    <th>Name</th>
+                    <th>Type</th>
+                    <th>Target</th>
+                    <th className="num">Pre</th>
+                    <th className="num">Length</th>
+                    <th className="num">Post</th>
+                    <th>Continue</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {list.cues.map((c) => {
+                    const run = running.get(c.id);
+                    const classes = [
+                      c.id === playhead ? "standby" : "",
+                      run ? (run.paused ? "paused" : "running") : "",
+                      c.armed ? "" : "disarmed",
+                    ].join(" ");
+                    const fraction = run && run.duration ? Math.min(1, Math.max(0, run.elapsed / run.duration)) : 0;
+                    return (
+                      <tr
+                        key={c.id}
+                        className={classes}
+                        ref={c.id === playhead ? (el) => el?.scrollIntoView({ block: "nearest" }) : undefined}
+                        onClick={() => call(player.standby(list.id, c.id))}
+                      >
+                        <td className="mark">{c.id === playhead ? "▶" : run ? (run.paused ? "❚❚" : "●") : ""}</td>
+                        <td>{c.number}</td>
+                        <td style={{ paddingLeft: `${0.5 + c.depth * 1.25}rem` }}>
+                          {run && run.duration ? <div className="fill" style={{ width: `${fraction * 100}%` }} /> : null}
+                          <span className="name">{c.name || <span className="muted">{c.kind}</span>}</span>
+                        </td>
+                        <td className="muted">{c.kind}</td>
+                        <td className="muted">{c.target ? label(cues.get(c.target), c.target) : ""}</td>
+                        <td className="num">{c.pre_wait ? clock(c.pre_wait) : ""}</td>
+                        <td className="num">{c.duration ? clock(c.duration) : c.duration === null ? "—" : ""}</td>
+                        <td className="num">{c.post_wait ? clock(c.post_wait) : ""}</td>
+                        <td className="muted">{CONTINUE[c.continue]}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </section>
+
+            <aside className="side">
+              <h2>Running</h2>
+              {(status?.running ?? []).length === 0 && <p className="muted">Nothing running.</p>}
+              {(status?.running ?? []).map((r) => (
+                <RunCard key={r.cue} run={r} cue={cues.get(r.cue)} call={call} />
+              ))}
+              <h2>Log</h2>
+              <pre className="log">{log.slice().reverse().join("\n")}</pre>
+            </aside>
+          </div>
+        </main>
+      )}
+
+      <div className="notices">
+        {notices.map((n) => (
+          <div key={n.id} className="notice" onClick={() => setNotices((all) => all.filter((x) => x.id !== n.id))}>
+            {n.text}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function RunCard({ run, cue, call }: { run: Run; cue: CueRow | undefined; call: (p: Promise<void>) => void }) {
+  const waiting = !run.acting;
+  const fraction = run.duration ? Math.min(1, Math.max(0, run.elapsed / run.duration)) : null;
+  return (
+    <div className={`run ${run.paused ? "paused" : ""} ${run.stopping ? "stopping" : ""}`}>
+      <div className="run-title">{label(cue, run.cue)}</div>
+      <div className="bar">
+        <div
+          className={fraction === null ? "bar-fill endless" : "bar-fill"}
+          style={{ width: fraction === null ? "100%" : `${fraction * 100}%` }}
+        />
+      </div>
+      <div className="run-times">
+        <span>{waiting ? `pre-wait ${clock(-run.elapsed)}` : clock(run.elapsed)}</span>
+        <span>
+          {run.paused ? "paused · " : ""}
+          {run.stopping ? "stopping · " : ""}
+          {run.duration !== null && !waiting ? `−${clock(Math.max(0, run.duration - run.elapsed))}` : ""}
+        </span>
+      </div>
+      <div className="run-buttons">
+        {run.paused ? (
+          <button onClick={() => call(player.resume(run.cue))}>Resume</button>
+        ) : (
+          <button onClick={() => call(player.pause(run.cue))}>Pause</button>
+        )}
+        <button onClick={() => call(player.stop(run.cue))}>Stop</button>
+      </div>
+    </div>
+  );
+}

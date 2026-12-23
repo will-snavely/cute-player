@@ -11,5 +11,5 @@ pub mod conformance;
 pub mod engine;
 pub mod show;
 
-pub use engine::{Engine, EngineError, Event, EventKind, MediaInfo, Values};
+pub use engine::{Engine, EngineError, Event, EventKind, MediaInfo, RunStatus, Values};
 pub use show::{LoadError, Show, load_file, load_str};

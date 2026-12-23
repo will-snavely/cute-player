@@ -90,6 +90,22 @@ pub struct Values {
     pub gains: Vec<(String, Vec<(String, f64)>)>,
 }
 
+/// An active cue's progress (`Engine::status`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunStatus {
+    pub cue: String,
+    pub list: String,
+    pub paused: bool,
+    /// Past its pre-wait.
+    pub acting: bool,
+    /// Being faded out by a stop (retrigger fade_and_stop, stop all).
+    pub stopping: bool,
+    /// Seconds of action on the cue's own clock: negative during the pre-wait.
+    pub elapsed: f64,
+    /// The action's whole length, when it is known and finite.
+    pub duration: Option<f64>,
+}
+
 // --- Curves -------------------------------------------------------------------
 
 fn shape(curve: FadeCurve, p: f64) -> f64 {
@@ -561,6 +577,39 @@ impl Engine {
         self.active
             .iter()
             .map(|&r| self.runs[r].cue.clone())
+            .collect()
+    }
+
+    /// Progress of every active cue, in the order they started: for an operator's display.
+    pub fn status(&self) -> Vec<RunStatus> {
+        self.active
+            .iter()
+            .map(|&run| {
+                let r = &self.runs[run];
+                let pre_wait = self.cues[&r.cue].pre_wait;
+                let elapsed = self.local(r.clock, self.now) - pre_wait;
+                let duration = if !r.acting {
+                    None
+                } else if r.sound.is_some() {
+                    let left = self.remaining(run);
+                    (left < INF).then(|| elapsed + left.max(0.0))
+                } else {
+                    r.timers
+                        .iter()
+                        .map(|&t| &self.timers[t])
+                        .find(|t| !t.cancelled && matches!(t.act, Act::End(_)))
+                        .map(|t| t.due - pre_wait)
+                };
+                RunStatus {
+                    cue: r.cue.clone(),
+                    list: r.list.clone(),
+                    paused: self.paused(r.clock),
+                    acting: r.acting,
+                    stopping: r.stopping,
+                    elapsed,
+                    duration,
+                }
+            })
             .collect()
     }
 

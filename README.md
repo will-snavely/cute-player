@@ -26,6 +26,7 @@ line; video, images and lighting run on time but aren't output yet.
 | `crates/cute-engine` | Show loader and cue engine. No audio, no UI: it decides what happens when, and how loud. |
 | `crates/cute-audio` | Decoding (symphonia), the real-time mixer, device output (cpal), and the loop that runs the engine on the audio clock. |
 | `crates/cute-player-cli` | The `cute-player` command. |
+| `app/` | The desktop app (Tauri 2): a React page in `app/src`, its native side in `app/src-tauri`. |
 | `conformance/` | cute's conformance cases, copied from cute (`scripts/sync-conformance.sh`). |
 
 ### How sound is played
@@ -45,8 +46,22 @@ line; video, images and lighting run on time but aren't output yet.
 Not yet: keeping pitch while changing rate (it shifts), resampling better
 than linear, streaming very long files, choosing devices per output.
 
-Planned: a Tauri desktop app, then MIDI/OSC/timecode triggers, lighting
-(Art-Net, sACN, USB DMX) and video.
+Planned: MIDI/OSC/timecode triggers, lighting (Art-Net, sACN, USB DMX)
+and video.
+
+### The desktop app
+
+Open a show (or drop it on the window), and run it:
+
+- **Space** GO · **Esc** stop all (twice: at once) · **↑ ↓** move standby ·
+  click a cue to stand it by · **Ctrl+O** open.
+- Running cues show elapsed and remaining time; each can be paused or
+  stopped. Problems found while loading (missing outputs, cues that aren't
+  played yet) are listed before the show starts.
+
+One control thread owns the engine and the sound device, as the command line
+does; the window only sends it commands and draws what it reports (about 30
+times a second), so a busy window can't disturb the sound.
 
 ## Building
 
@@ -61,6 +76,18 @@ cargo run -p cute-player-cli -- devices
 ```
 
 Fetch media with cute first: `cute media fetch show.yaml`.
+
+The desktop app also needs Node.js:
+
+```sh
+cd app && npm install
+npm run tauri dev       # run it, reloading the page as it changes
+npm run tauri build     # an installer for this system, in target/release/bundle
+```
+
+Plain `cargo` commands at the top level skip the app (it needs the system
+webview's headers); `cargo build -p cute-player-app` builds it after
+`npm run build`.
 
 On Linux, audio and the desktop app also need system packages:
 
