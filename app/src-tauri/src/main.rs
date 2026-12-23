@@ -55,6 +55,16 @@ fn open_show(
         .map_err(|_| "the player stopped while opening the show".to_string())??)
 }
 
+/// Play the open show on another output device (None: the system default).
+#[tauri::command(async)]
+fn set_device(control: State<'_, Control>, device: Option<String>) -> Result<ShowView, String> {
+    let (reply, answer) = mpsc::channel();
+    control.send(Command::SetDevice { device, reply })?;
+    answer
+        .recv()
+        .map_err(|_| "the player stopped while changing device".to_string())?
+}
+
 #[tauri::command]
 fn initial_show(initial: State<'_, Initial>) -> Option<String> {
     initial.0.clone()
@@ -129,6 +139,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             open_show,
+            set_device,
             initial_show,
             close_show,
             devices,

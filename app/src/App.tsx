@@ -8,6 +8,7 @@ import {
   onStatus,
   player,
   type CueRow,
+  type Device,
   type OpenError,
   type Run,
   type ShowView,
@@ -15,6 +16,7 @@ import {
 } from "./api";
 
 const FOLDERS_KEY = "cute-player.media-folders";
+const DEVICE_KEY = "cute-player.device";
 
 /** Show file -> the media folder last used with it. */
 function mediaFolders(): Record<string, string> {
@@ -77,6 +79,12 @@ export default function App() {
   const [missing, setMissing] = useState<{ path: string; error: Extract<OpenError, { kind: "missing_media" }> } | null>(
     null,
   );
+  const [devices, setDevices] = useState<Device[]>([]);
+  /** The chosen output device; null: the system default. */
+  const [device, setDevice] = useState<string | null>(() => localStorage.getItem(DEVICE_KEY));
+  const deviceRef = useRef(device);
+  deviceRef.current = device;
+  const [switching, setSwitching] = useState(false);
   const noticeId = useRef(0);
   const showRef = useRef<ShowView | null>(null);
   showRef.current = show;
@@ -120,13 +128,13 @@ export default function App() {
       try {
         let view: ShowView;
         try {
-          view = await player.open(path, media);
+          view = await player.open(path, media, deviceRef.current);
         } catch (e) {
           // A remembered folder that has gone away: try beside the show instead.
           const err = e as OpenError;
           if (folder !== undefined || media === null || err?.kind !== "failed") throw e;
           rememberMediaFolder(path, null);
-          view = await player.open(path, null);
+          view = await player.open(path, null, deviceRef.current);
         }
         rememberMediaFolder(path, view.media_folder);
         setShow(view);
@@ -140,6 +148,35 @@ export default function App() {
         else notify(errorText(e));
       } finally {
         setOpening(null);
+      }
+    },
+    [notify],
+  );
+
+  const refreshDevices = useCallback(() => {
+    player
+      .devices()
+      .then(setDevices)
+      .catch((e) => notify(errorText(e)));
+  }, [notify]);
+  useEffect(refreshDevices, [refreshDevices]);
+
+  /** Choose the output device (null: the system default); a show open moves to it. */
+  const chooseDevice = useCallback(
+    async (name: string | null) => {
+      setDevice(name);
+      if (name) localStorage.setItem(DEVICE_KEY, name);
+      else localStorage.removeItem(DEVICE_KEY);
+      if (!showRef.current) return;
+      setSwitching(true);
+      try {
+        const view = await player.setDevice(name);
+        setShow(view);
+        setShowWarnings(true);
+      } catch (e) {
+        notify(errorText(e));
+      } finally {
+        setSwitching(false);
       }
     },
     [notify],
@@ -191,6 +228,7 @@ export default function App() {
   const running = new Map<string, Run>((status?.running ?? []).map((r) => [r.cue, r]));
   const call = useCallback((p: Promise<void>) => void p.catch((e) => notify(errorText(e))), [notify]);
   const anythingRunning = (status?.running.length ?? 0) > 0;
+  const defaultDevice = devices.find((d) => d.default);
 
   const go = useCallback(() => list && call(player.go(list.id)), [list, call]);
   const stopAll = useCallback(() => show && call(player.stopAll()), [show, call]);
@@ -208,7 +246,9 @@ export default function App() {
   // button never turns GO into a click on itself.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+      // Menus and fields keep their keys, except Esc: stop all works from anywhere.
+      const inField = e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement;
+      if (inField && e.key !== "Escape") return;
       if (e.key === " " && !e.repeat) {
         e.preventDefault();
         go();
@@ -281,6 +321,29 @@ export default function App() {
           </div>
         )}
         <div className="spacer" />
+        <label className="deviceinfo" title={anythingRunning ? "Stop the show first to change device" : "Output device"}>
+          <span className="muted">Output</span>
+          <select
+            value={device ?? ""}
+            disabled={anythingRunning || switching || opening !== null}
+            onMouseDown={refreshDevices}
+            onFocus={refreshDevices}
+            onChange={(e) => {
+              e.currentTarget.blur(); // give Space back to GO
+              void chooseDevice(e.currentTarget.value || null);
+            }}
+          >
+            <option value="">System default{defaultDevice ? ` (${defaultDevice.name})` : ""}</option>
+            {devices.map((d) => (
+              <option key={d.name} value={d.name}>
+                {d.name} · {d.channels} ch · {d.rate / 1000} kHz
+              </option>
+            ))}
+            {device && !devices.some((d) => d.name === device) && (
+              <option value={device}>{device} (not connected)</option>
+            )}
+          </select>
+        </label>
         {status && <div className="showclock">{clock(status.now)}</div>}
       </header>
 

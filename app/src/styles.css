@@ -97,12 +97,53 @@ button.primary {
   padding-left: 1rem;
   border-left: 1px solid var(--line);
   min-width: 0;
+  flex-shrink: 1;
 }
 .mediapath {
-  max-width: 14rem;
+  max-width: 10rem;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.deviceinfo {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+.deviceinfo {
+  min-width: 0;
+  flex-shrink: 1;
+}
+.deviceinfo select {
+  font: inherit;
+  color: var(--text);
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 0.3rem 0.5rem;
+  width: 18rem;
+  min-width: 8rem;
+  max-width: 100%;
+  text-overflow: ellipsis;
+}
+.topbar button,
+.topbar h1,
+.topbar .muted,
+.showclock {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.showinfo {
+  min-width: 0;
+  flex-shrink: 1;
+}
+.showinfo > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.deviceinfo select:disabled {
+  opacity: 0.5;
 }
 button.quiet {
   background: transparent;

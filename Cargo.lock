@@ -649,6 +649,7 @@ version = "0.1.0"
 dependencies = [
  "cute-audio",
  "cute-engine",
+ "rtrb",
  "serde",
  "tauri",
  "tauri-build",

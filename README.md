@@ -44,7 +44,8 @@ line; video, images and lighting run on time but aren't output yet.
   device channels, or else the outputs' channels go to the device's in order.
 
 Not yet: keeping pitch while changing rate (it shifts), resampling better
-than linear, streaming very long files, choosing devices per output.
+than linear, streaming very long files, sending outputs to more than one
+device at once, choosing buffer size or sample rate.
 
 Planned: MIDI/OSC/timecode triggers, lighting (Art-Net, sACN, USB DMX)
 and video.
@@ -58,6 +59,11 @@ Open a show (or drop it on the window), and run it:
 - Running cues show elapsed and remaining time; each can be paused or
   stopped. Problems found while loading (missing outputs, cues that aren't
   played yet) are listed before the show starts.
+- **Output device:** the **Output** menu in the top bar lists the sound
+  outputs (System default follows the system's choice). Changing it moves
+  the open show to that device, keeping each list's standby cue; it's locked
+  while cues run. The choice is remembered; if that device isn't connected
+  when a show opens, the default plays instead and the app says so.
 - **Media folder:** if a show's sounds aren't beside it, the app asks for
   the folder that holds them (or use **Media folder…** in the top bar). The
   folder stands for the show's `media_dir`, as in cute's editor: a cue's

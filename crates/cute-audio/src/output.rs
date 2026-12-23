@@ -50,20 +50,28 @@ impl Output {
     }
 }
 
-/// The device to use: the one whose name contains `name`, or the default.
+/// The device to use: the one named `name` exactly, else the first whose name
+/// contains it (ignoring case), or the default.
 pub fn open_device(name: Option<&str>) -> Result<(cpal::Device, u32, usize), String> {
     let host = cpal::default_host();
     let device = match name {
-        Some(wanted) => host
-            .output_devices()
-            .map_err(|e| e.to_string())?
-            .find(|d| {
-                d.name()
-                    .is_ok_and(|n| n.to_lowercase().contains(&wanted.to_lowercase()))
-            })
-            .ok_or_else(|| {
-                format!("no output device named like {wanted:?} (see `cute-player devices`)")
-            })?,
+        Some(wanted) => {
+            let all: Vec<(cpal::Device, String)> = host
+                .output_devices()
+                .map_err(|e| e.to_string())?
+                .filter_map(|d| d.name().ok().map(|n| (d, n)))
+                .collect();
+            let lower = wanted.to_lowercase();
+            let index = all
+                .iter()
+                .position(|(_, n)| n == wanted)
+                .or_else(|| {
+                    all.iter()
+                        .position(|(_, n)| n.to_lowercase().contains(&lower))
+                })
+                .ok_or_else(|| format!("no output device named like {wanted:?}"))?;
+            all.into_iter().nth(index).expect("found above").0
+        }
         None => host
             .default_output_device()
             .ok_or("no default output device")?,

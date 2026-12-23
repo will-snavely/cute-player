@@ -21,6 +21,8 @@ cute-audio = { path = "../../crates/cute-audio" }
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
+# The mixer's queues (the same version cute-audio uses).
+rtrb = "0.3"
 
 [lints]
 workspace = true

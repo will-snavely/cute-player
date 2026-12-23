@@ -31,6 +31,11 @@ pub enum Command {
         reply: Sender<Result<ShowView, String>>,
     },
     Close,
+    /// Play the open show on another device (None: the system default). Not while cues run.
+    SetDevice {
+        device: Option<String>,
+        reply: Sender<Result<ShowView, String>>,
+    },
     /// GO on a list (the first if none).
     Go(Option<String>),
     Start(String),
@@ -45,6 +50,8 @@ pub enum Command {
 }
 
 /// A show read and its sounds decoded, off the control thread (decoding takes a while).
+/// Cloning shares the decoded sounds.
+#[derive(Clone)]
 pub struct Loaded {
     show: Show,
     clips: HashMap<String, Arc<Clip>>,
@@ -192,6 +199,8 @@ struct Live {
     player: Player,
     output: Output,
     first_list: String,
+    /// The show as loaded, to play it again on another device without decoding.
+    source: Loaded,
 }
 
 pub fn spawn(app: AppHandle) -> Sender<Command> {
@@ -252,6 +261,10 @@ fn handle(app: &AppHandle, live: &mut Option<Live>, command: Command) {
             *live = None;
             return;
         }
+        Command::SetDevice { device, reply } => {
+            let _ = reply.send(set_device(live, device.as_deref()));
+            return;
+        }
         _ if live.is_none() => Err("no show is open".to_string()),
         command => {
             let show = live.as_mut().expect("checked above");
@@ -267,7 +280,9 @@ fn handle(app: &AppHandle, live: &mut Option<Live>, command: Command) {
                 Command::Pause(id) => engine.pause(&id),
                 Command::Resume(id) => engine.resume(&id),
                 Command::Standby { list, cue } => engine.set_playhead(&list, cue.as_deref()),
-                Command::Open { .. } | Command::Close => unreachable!("handled above"),
+                Command::Open { .. } | Command::Close | Command::SetDevice { .. } => {
+                    unreachable!("handled above")
+                }
             };
             let events = show.player.sync();
             send_events(app, &events);
@@ -280,7 +295,54 @@ fn handle(app: &AppHandle, live: &mut Option<Live>, command: Command) {
     }
 }
 
+/// Reopen the show on another device, keeping where each list's playhead is.
+fn set_device(live: &mut Option<Live>, device: Option<&str>) -> Result<ShowView, String> {
+    let current = live.as_ref().ok_or("no show is open")?;
+    if !current.player.engine.active().is_empty() {
+        return Err("stop the show before changing the output device".to_string());
+    }
+    let source = current.source.clone();
+    let playheads = current.player.engine.playheads.clone();
+    // Let the old device go first: some systems allow one stream.
+    *live = None;
+    let (mut new, view) = open(source, device)?;
+    for (list, cue) in playheads {
+        let _ = new.player.engine.set_playhead(&list, cue.as_deref());
+    }
+    *live = Some(new);
+    Ok(view)
+}
+
+/// The mixer playing on a device: the named one, else (with a warning) the default.
+fn start_output(device: Option<&str>) -> Result<(Output, MixerQueues, Option<String>), String> {
+    let attempt = |name: Option<&str>| -> Result<(Output, MixerQueues), String> {
+        let (dev, rate, channels) = output::open_device(name)?;
+        let (mix, commands, garbage) = mixer(rate, channels);
+        let out = output::start(dev, mix)?;
+        Ok((out, (commands, garbage)))
+    };
+    match attempt(device) {
+        Ok((out, queues)) => Ok((out, queues, None)),
+        Err(e) if device.is_some() => {
+            let (out, queues) = attempt(None)?;
+            let warning = format!(
+                "Couldn't play on {:?} ({e}): using the default device, {}.",
+                device.unwrap_or_default(),
+                out.name
+            );
+            Ok((out, queues, Some(warning)))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+type MixerQueues = (
+    rtrb::Producer<cute_audio::mixer::Command>,
+    rtrb::Consumer<cute_audio::mixer::Garbage>,
+);
+
 fn open(loaded: Loaded, device: Option<&str>) -> Result<(Live, ShowView), String> {
+    let source = loaded.clone();
     let Loaded {
         show,
         clips,
@@ -292,14 +354,17 @@ fn open(loaded: Loaded, device: Option<&str>) -> Result<(Live, ShowView), String
         .first()
         .map(|l| l.id.clone())
         .ok_or("the show has no cue lists")?;
-    let (dev, rate, channels) = output::open_device(device)?;
-    let (routing, mut warnings) = Routing::for_show(&show, channels);
+    let (output, (commands, garbage), device_warning) = start_output(device)?;
+    let (rate, channels) = (output.rate, output.channels);
+    let (routing, route_warnings) = Routing::for_show(&show, channels);
+    let mut warnings: Vec<String> = device_warning.into_iter().collect();
+    warnings.extend(route_warnings);
     warnings.extend(Player::silent_cues(&show));
-    let mut view = ShowView {
+    let view = ShowView {
         title: show.title.clone(),
         path: path.display().to_string(),
         media_folder: media_folder.map(|f| f.display().to_string()),
-        device: String::new(),
+        device: output.name.clone(),
         rate,
         channels,
         lists: show
@@ -314,16 +379,14 @@ fn open(loaded: Loaded, device: Option<&str>) -> Result<(Live, ShowView), String
         warnings,
     };
     let engine = engine_for(show, &clips).map_err(|e| e.to_string())?;
-    let (mix, commands, garbage) = mixer(rate, channels);
     let mut player = Player::new(engine, clips, routing, rate, commands, garbage);
     player.lookahead = LOOKAHEAD;
-    let output = output::start(dev, mix)?;
-    view.device = output.name.clone();
     Ok((
         Live {
             player,
             output,
             first_list,
+            source,
         },
         view,
     ))

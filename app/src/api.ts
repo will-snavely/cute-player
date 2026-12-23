@@ -82,6 +82,7 @@ export function errorText(e: unknown): string {
 export const player = {
   open: (path: string, mediaFolder: string | null, device?: string | null) =>
     invoke<ShowView>("open_show", { path, mediaFolder, device: device ?? null }),
+  setDevice: (device: string | null) => invoke<ShowView>("set_device", { device }),
   initial: () => invoke<string | null>("initial_show"),
   close: () => invoke<void>("close_show"),
   devices: () => invoke<Device[]>("devices"),

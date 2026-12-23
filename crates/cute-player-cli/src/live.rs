@@ -200,7 +200,8 @@ pub fn run(path: &Path, args: &[&str]) -> ExitCode {
             opts.get("device")
                 .and_then(|v| v.last())
                 .map(String::as_str),
-        )?;
+        )
+        .map_err(|e| format!("{e} (see `cute-player devices`)"))?;
         let (routing, warnings) = Routing::for_show(&show, channels);
         for w in &warnings {
             println!("  warning: {w}");
