@@ -1,0 +1,22 @@
+name: trim, play count and rate set how long a sound plays; devamp ends a loop at the end of its pass
+media:
+  a.wav: {length: 10, channels: 2}
+show:
+  cute: 1
+  cue_lists:
+  - id: main
+    cues:
+    - {type: audio, id: s, file: a.wav, start: 2, end: 6, play_count: 2, rate: 2, pre_wait: 1}
+    - {type: audio, id: l, file: a.wav, loop: true, retrigger: devamp}
+script:
+- {at: 0, go: main}
+- {at: 0, start: l}
+- {at: 13, start: l}
+expect:
+- {at: 0, cue: s, event: start}
+- {at: 0, list: main, event: playhead, cue: l}
+- {at: 0, cue: l, event: start}
+- {at: 0, cue: l, event: action}
+- {at: 1, cue: s, event: action}
+- {at: 5, cue: s, event: end}
+- {at: 20, cue: l, event: end}

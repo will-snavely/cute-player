@@ -1,0 +1,19 @@
+name: a disarmed cue does nothing but keeps its timing and continue
+show:
+  cute: 1
+  cue_lists:
+  - id: main
+    cues:
+    - {type: start, id: s, target: t, armed: false, continue: auto_continue}
+    - {type: memo, id: u}
+    - {type: memo, id: t}
+script:
+- {at: 0, go: main}
+expect:
+- {at: 0, cue: s, event: start}
+- {at: 0, list: main, event: playhead, cue: t}
+- {at: 0, cue: s, event: action}
+- {at: 0, cue: s, event: end}
+- {at: 0, cue: u, event: start}
+- {at: 0, cue: u, event: action}
+- {at: 0, cue: u, event: end}

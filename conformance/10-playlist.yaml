@@ -1,0 +1,26 @@
+name: a playlist plays its cues one after another, ignoring their own continue
+show:
+  cute: 1
+  cue_lists:
+  - id: main
+    cues:
+    - type: group
+      id: g
+      mode: playlist
+      cues:
+      - {type: wait, id: x, duration: 1}
+      - {type: wait, id: y, duration: 2, continue: auto_continue}
+    - {type: memo, id: z}
+script:
+- {at: 0, go: main}
+expect:
+- {at: 0, cue: g, event: start}
+- {at: 0, list: main, event: playhead, cue: z}
+- {at: 0, cue: g, event: action}
+- {at: 0, cue: x, event: start}
+- {at: 0, cue: x, event: action}
+- {at: 1, cue: x, event: end}
+- {at: 1, cue: y, event: start}
+- {at: 1, cue: y, event: action}
+- {at: 3, cue: y, event: end}
+- {at: 3, cue: g, event: end}

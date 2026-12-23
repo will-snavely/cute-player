@@ -1,0 +1,30 @@
+name: a timeline group starts all its cues at once and ends when the last one does
+show:
+  cute: 1
+  cue_lists:
+  - id: main
+    cues:
+    - type: group
+      id: g
+      mode: timeline
+      continue: auto_follow
+      cues:
+      - {type: wait, id: x, duration: 2.5}
+      - {type: wait, id: y, duration: 1, pre_wait: 2}
+    - {type: memo, id: h}
+script:
+- {at: 0, go: main}
+expect:
+- {at: 0, cue: g, event: start}
+- {at: 0, list: main, event: playhead, cue: null}
+- {at: 0, cue: g, event: action}
+- {at: 0, cue: x, event: start}
+- {at: 0, cue: y, event: start}
+- {at: 0, cue: x, event: action}
+- {at: 2, cue: y, event: action}
+- {at: 2.5, cue: x, event: end}
+- {at: 3, cue: y, event: end}
+- {at: 3, cue: g, event: end}
+- {at: 3, cue: h, event: start}
+- {at: 3, cue: h, event: action}
+- {at: 3, cue: h, event: end}

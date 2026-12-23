@@ -1,0 +1,32 @@
+name: fade cues move levels in dB along their curve; a newer fade starts from where the level is
+media:
+  a.wav: {length: 10}
+show:
+  cute: 1
+  cue_lists:
+  - id: main
+    cues:
+    - {type: audio, id: m, file: a.wav, loop: true}
+    - {type: fade, id: f, target: m, level: -20, duration: 4, curve: linear}
+    - {type: fade, id: g, target: m, level: -10, duration: 2}
+script:
+- {at: 0, start: m}
+- {at: 1, start: f}
+- {at: 3, probe: m}
+- {at: 6, probe: m}
+- {at: 7, start: g}
+- {at: 7.5, probe: m}
+- {at: 12, stop: m}
+expect:
+- {at: 0, cue: m, event: start}
+- {at: 0, cue: m, event: action}
+- {at: 1, cue: f, event: start}
+- {at: 1, cue: f, event: action}
+- {at: 3, cue: m, event: values, level: -10}
+- {at: 5, cue: f, event: end}
+- {at: 6, cue: m, event: values, level: -20}
+- {at: 7, cue: g, event: start}
+- {at: 7, cue: g, event: action}
+- {at: 7.5, cue: m, event: values, level: -18.4375}
+- {at: 9, cue: g, event: end}
+- {at: 12, cue: m, event: stopped}

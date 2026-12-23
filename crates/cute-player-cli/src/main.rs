@@ -1,0 +1,139 @@
+//! cute-player: command-line player for cute shows.
+//!
+//!     cute-player check show.yaml        load a show and report what it needs
+//!     cute-player conformance <folder>   run cute's conformance cases
+
+use cute_engine::conformance::{case_files, check_file};
+use cute_engine::show::{CueKind, Trigger};
+use std::path::Path;
+use std::process::ExitCode;
+
+const USAGE: &str = "usage:
+  cute-player check <show.yaml>        load a show and report what it needs
+  cute-player conformance <folder>     run cute's conformance cases";
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        ["check", path] => check(Path::new(path)),
+        ["conformance", dir] => conformance(Path::new(dir)),
+        ["--version"] => {
+            println!("cute-player {}", env!("CARGO_PKG_VERSION"));
+            ExitCode::SUCCESS
+        }
+        _ => {
+            eprintln!("{USAGE}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn check(path: &Path) -> ExitCode {
+    let show = match cute_engine::load_file(path) {
+        Ok(show) => show,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let cues = show.walk();
+    let title = if show.title.is_empty() {
+        "(untitled)"
+    } else {
+        &show.title
+    };
+    println!(
+        "{title}: {} cue list(s), {} cue(s)",
+        show.cue_lists.len(),
+        cues.len()
+    );
+
+    let base = path.parent().unwrap_or(Path::new("."));
+    let mut missing = 0;
+    for cue in &cues {
+        if let Some(media) = cue.media() {
+            let file = show.media_path(media);
+            let present = base.join(&file).is_file();
+            if !present {
+                missing += 1;
+            }
+            println!(
+                "  {} {}: {file}",
+                if present { "ok     " } else { "MISSING" },
+                cue.label()
+            );
+        }
+    }
+
+    let mut unsupported = Vec::new();
+    for cue in &cues {
+        match &cue.kind {
+            CueKind::Video { .. } | CueKind::Image { .. } => {
+                unsupported.push(format!("{}: video and images", cue.label()))
+            }
+            CueKind::Light { .. } => unsupported.push(format!("{}: lighting", cue.label())),
+            _ => {}
+        }
+        for trigger in &cue.triggers {
+            if let Trigger::Other(kind) = trigger {
+                unsupported.push(format!("{}: {kind} triggers", cue.label()));
+            }
+        }
+        if cue
+            .playback()
+            .is_some_and(|p| p.rate != 1.0 && p.preserve_pitch)
+        {
+            unsupported.push(format!(
+                "{}: keeping pitch while changing rate",
+                cue.label()
+            ));
+        }
+    }
+    if !unsupported.is_empty() {
+        println!("Not played yet by this version (timing still runs):");
+        for line in &unsupported {
+            println!("  {line}");
+        }
+    }
+    if missing > 0 {
+        println!("{missing} media file(s) missing; run `cute media fetch` next to the show.");
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
+}
+
+fn conformance(dir: &Path) -> ExitCode {
+    let files = match case_files(dir) {
+        Ok(files) if !files.is_empty() => files,
+        Ok(_) => {
+            eprintln!("error: no cases in {}", dir.display());
+            return ExitCode::FAILURE;
+        }
+        Err(e) => {
+            eprintln!("error: {}: {e}", dir.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    let mut failed = 0;
+    for file in &files {
+        let name = file.file_stem().and_then(|s| s.to_str()).unwrap_or("?");
+        match check_file(file) {
+            Ok(()) => println!("pass  {name}"),
+            Err(e) => {
+                failed += 1;
+                println!("FAIL  {name}\n{e}\n");
+            }
+        }
+    }
+    println!("{} of {} cases passed", files.len() - failed, files.len());
+    if failed == 0 {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}

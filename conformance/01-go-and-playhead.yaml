@@ -1,0 +1,27 @@
+name: GO starts the cue at the playhead and moves it on; GO past the end does nothing
+show:
+  cute: 1
+  cue_lists:
+  - id: main
+    cues:
+    - {type: memo, id: a}
+    - {type: wait, id: b, duration: 2}
+    - {type: memo, id: c}
+script:
+- {at: 0, go: main}
+- {at: 1, go: main}
+- {at: 5, go: main}
+- {at: 6, go: main}
+expect:
+- {at: 0, cue: a, event: start}
+- {at: 0, list: main, event: playhead, cue: b}
+- {at: 0, cue: a, event: action}
+- {at: 0, cue: a, event: end}
+- {at: 1, cue: b, event: start}
+- {at: 1, list: main, event: playhead, cue: c}
+- {at: 1, cue: b, event: action}
+- {at: 3, cue: b, event: end}
+- {at: 5, cue: c, event: start}
+- {at: 5, list: main, event: playhead, cue: null}
+- {at: 5, cue: c, event: action}
+- {at: 5, cue: c, event: end}

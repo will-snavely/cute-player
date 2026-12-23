@@ -1,0 +1,16 @@
+name: stopping a cue before its continue is due cancels the continue
+show:
+  cute: 1
+  cue_lists:
+  - id: main
+    cues:
+    - {type: wait, id: a, duration: 3, continue: auto_continue, post_wait: 2}
+    - {type: memo, id: b}
+script:
+- {at: 0, go: main}
+- {at: 1, stop: a}
+expect:
+- {at: 0, cue: a, event: start}
+- {at: 0, list: main, event: playhead, cue: null}
+- {at: 0, cue: a, event: action}
+- {at: 1, cue: a, event: stopped}

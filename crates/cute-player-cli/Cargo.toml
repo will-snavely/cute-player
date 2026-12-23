@@ -1,0 +1,18 @@
+[package]
+name = "cute-player-cli"
+description = "Command-line cute player"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "cute-player"
+path = "src/main.rs"
+
+[dependencies]
+cute-engine.workspace = true
+
+[lints]
+workspace = true

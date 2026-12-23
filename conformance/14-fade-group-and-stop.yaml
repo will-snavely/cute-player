@@ -1,0 +1,33 @@
+name: a fade on a group fades every sound in it; stop_target_when_done stops them at the end
+media:
+  a.wav: {length: 10}
+show:
+  cute: 1
+  cue_lists:
+  - id: main
+    cues:
+    - type: group
+      id: g
+      mode: timeline
+      cues:
+      - {type: audio, id: a, file: a.wav, loop: true}
+      - {type: audio, id: b, file: a.wav, loop: true}
+    - {type: fade, id: f, target: g, level: -inf, duration: 2, stop_target_when_done: true}
+script:
+- {at: 0, start: g}
+- {at: 1, start: f}
+- {at: 2, probe: a}
+expect:
+- {at: 0, cue: g, event: start}
+- {at: 0, cue: g, event: action}
+- {at: 0, cue: a, event: start}
+- {at: 0, cue: b, event: start}
+- {at: 0, cue: a, event: action}
+- {at: 0, cue: b, event: action}
+- {at: 1, cue: f, event: start}
+- {at: 1, cue: f, event: action}
+- {at: 2, cue: a, event: values, level: -60}
+- {at: 3, cue: a, event: stopped}
+- {at: 3, cue: b, event: stopped}
+- {at: 3, cue: g, event: end}
+- {at: 3, cue: f, event: end}

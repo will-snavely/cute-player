@@ -1,0 +1,36 @@
+name: cue and hotkey triggers start cues without moving the playhead
+show:
+  cute: 1
+  cue_lists:
+  - id: main
+    cues:
+    - {type: wait, id: a, duration: 2}
+    - type: memo
+      id: b
+      triggers:
+      - {type: cue, cue: a, event: end, offset: 1}
+    - type: memo
+      id: c
+      triggers:
+      - {type: hotkey, key: shift+t}
+    - type: memo
+      id: d
+      triggers:
+      - {type: cue, cue: a, event: start, offset: 0.5}
+script:
+- {at: 0, go: main}
+- {at: 0.25, key: Shift+T}
+expect:
+- {at: 0, cue: a, event: start}
+- {at: 0, list: main, event: playhead, cue: b}
+- {at: 0, cue: a, event: action}
+- {at: 0.25, cue: c, event: start}
+- {at: 0.25, cue: c, event: action}
+- {at: 0.25, cue: c, event: end}
+- {at: 0.5, cue: d, event: start}
+- {at: 0.5, cue: d, event: action}
+- {at: 0.5, cue: d, event: end}
+- {at: 2, cue: a, event: end}
+- {at: 3, cue: b, event: start}
+- {at: 3, cue: b, event: action}
+- {at: 3, cue: b, event: end}

@@ -1,0 +1,22 @@
+name: pausing a cue freezes its action and the count toward its continue
+show:
+  cute: 1
+  cue_lists:
+  - id: main
+    cues:
+    - {type: wait, id: a, duration: 4, continue: auto_continue, post_wait: 3}
+    - {type: memo, id: b}
+script:
+- {at: 0, go: main}
+- {at: 1, pause: a}
+- {at: 3, resume: a}
+expect:
+- {at: 0, cue: a, event: start}
+- {at: 0, list: main, event: playhead, cue: null}
+- {at: 0, cue: a, event: action}
+- {at: 1, cue: a, event: paused}
+- {at: 3, cue: a, event: resumed}
+- {at: 5, cue: b, event: start}
+- {at: 5, cue: b, event: action}
+- {at: 5, cue: b, event: end}
+- {at: 6, cue: a, event: end}

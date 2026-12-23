@@ -1,0 +1,21 @@
+name: stop all fades sound out over a second, then stops every cue
+media:
+  a.wav: {length: 10}
+show:
+  cute: 1
+  cue_lists:
+  - id: main
+    cues:
+    - {type: audio, id: a, file: a.wav, loop: true}
+    - {type: wait, id: b, duration: 10}
+script:
+- {at: 0, start: a}
+- {at: 0, start: b}
+- {at: 2, stop_all: null}
+expect:
+- {at: 0, cue: a, event: start}
+- {at: 0, cue: a, event: action}
+- {at: 0, cue: b, event: start}
+- {at: 0, cue: b, event: action}
+- {at: 3, cue: a, event: stopped}
+- {at: 3, cue: b, event: stopped}

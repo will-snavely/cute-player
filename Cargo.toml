@@ -1,0 +1,16 @@
+[workspace]
+resolver = "3"
+members = ["crates/cute-engine", "crates/cute-player-cli"]
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/will-snavely/cute-player"
+rust-version = "1.88"
+
+[workspace.dependencies]
+cute-engine = { path = "crates/cute-engine" }
+serde_yaml_ng = "0.10"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"

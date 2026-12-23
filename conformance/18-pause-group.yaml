@@ -1,0 +1,29 @@
+name: pausing a group freezes the continues still due inside it
+show:
+  cute: 1
+  cue_lists:
+  - id: main
+    cues:
+    - type: group
+      id: g
+      mode: start_first
+      cues:
+      - {type: wait, id: a, duration: 1, continue: auto_follow, post_wait: 2}
+      - {type: memo, id: b}
+script:
+- {at: 0, go: main}
+- {at: 2, pause: g}
+- {at: 4, resume: g}
+expect:
+- {at: 0, cue: g, event: start}
+- {at: 0, list: main, event: playhead, cue: null}
+- {at: 0, cue: g, event: action}
+- {at: 0, cue: a, event: start}
+- {at: 0, cue: a, event: action}
+- {at: 1, cue: a, event: end}
+- {at: 2, cue: g, event: paused}
+- {at: 4, cue: g, event: resumed}
+- {at: 5, cue: b, event: start}
+- {at: 5, cue: b, event: action}
+- {at: 5, cue: b, event: end}
+- {at: 5, cue: g, event: end}

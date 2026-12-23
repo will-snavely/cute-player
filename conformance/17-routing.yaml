@@ -1,0 +1,51 @@
+name: gains add up from the matrix, the send level, the main level and the fade-in
+media:
+  st.wav: {length: 10, channels: 2}
+  mono.wav: {length: 10, channels: 1}
+show:
+  cute: 1
+  audio:
+    outputs:
+    - id: mains
+      channels: [L, R]
+    - {id: sub, channels: 1}
+  cue_lists:
+  - id: main
+    cues:
+    - type: audio
+      id: a
+      file: st.wav
+      loop: true
+      level: -3
+      outputs: {mains: -6, sub: 0}
+    - {type: audio, id: c, file: mono.wav, loop: true}
+    - {type: audio, id: d, file: mono.wav, loop: true, fade_in: 2}
+script:
+- {at: 0, start: a}
+- {at: 0, start: c}
+- {at: 0, start: d}
+- {at: 0, probe: a}
+- {at: 0, probe: c}
+- {at: 1, probe: d}
+expect:
+- {at: 0, cue: a, event: start}
+- {at: 0, cue: a, event: action}
+- {at: 0, cue: c, event: start}
+- {at: 0, cue: c, event: action}
+- {at: 0, cue: d, event: start}
+- {at: 0, cue: d, event: action}
+- at: 0
+  cue: a
+  event: values
+  gains:
+    mains.L: {'1': -9}
+    mains.R: {'2': -9}
+    sub.1: {'1': -6, '2': -6}
+- at: 0
+  cue: c
+  event: values
+  gains:
+    mains.L: {'1': 0}
+    mains.R: {'1': 0}
+- {at: 1, cue: d, event: values, envelope: -60}
+until: 1
