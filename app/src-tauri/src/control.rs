@@ -6,17 +6,18 @@
 //! about 30 times a second, `player-error` for problems. Display windows hear
 //! `video` (see video.rs).
 
+use crate::editing::{self, CueDetail};
 use crate::video::{self, Shared};
 use cute_audio::output::{self, Output};
 use cute_audio::patch::{self, Follower};
 use cute_audio::{LoadedMedia, MediaFiles, SlotRoute, engine_for, load_media, show_time};
 use cute_engine::Runner;
-use cute_engine::edit::{self, Document, Edit, SendEdit};
+use cute_engine::edit::{Document, Edit};
 use cute_engine::show::{ContinueMode, Cue, CueKind, Show};
 use cute_engine::showfile::{SaveError, ShowFile};
 use cute_engine::{Event, EventKind};
 use cute_video::VideoOutput;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -64,6 +65,11 @@ pub enum Command {
         overwrite: bool,
         reply: Sender<Result<EditView, SaveProblem>>,
     },
+    /// A cue's fields, as edited, for the inspector.
+    Detail {
+        cue: String,
+        reply: Sender<Result<CueDetail, String>>,
+    },
 }
 
 /// What an edit command does.
@@ -93,82 +99,6 @@ struct Source {
 struct Editing {
     file: ShowFile,
     doc: Document,
-}
-
-/// An edit as the window sends it.
-#[derive(Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum EditRequest {
-    /// Set (or, with no value, remove) a field of a cue.
-    Field {
-        cue: String,
-        path: Vec<String>,
-        value: Option<serde_json::Value>,
-    },
-    /// Set (or, with none, remove) one of a cue's sends.
-    Send {
-        cue: String,
-        output: String,
-        send: Option<SendRequest>,
-    },
-}
-
-#[derive(Deserialize)]
-pub struct SendRequest {
-    level: Level,
-    matrix: Option<MatrixRequest>,
-}
-
-/// Output channel -> [(file channel from 1, level)].
-type MatrixRequest = Vec<(String, Vec<(u32, Level)>)>;
-
-/// dB, or "-inf" for silence (JSON has no infinity).
-#[derive(Deserialize, Clone, Copy)]
-#[serde(untagged)]
-enum Level {
-    Db(f64),
-    Text(SilentText),
-}
-
-#[derive(Deserialize, Clone, Copy)]
-enum SilentText {
-    #[serde(rename = "-inf")]
-    Silent,
-}
-
-impl Level {
-    fn db(self) -> f64 {
-        match self {
-            Level::Db(db) => db,
-            Level::Text(SilentText::Silent) => f64::NEG_INFINITY,
-        }
-    }
-}
-
-impl From<EditRequest> for Edit {
-    fn from(request: EditRequest) -> Edit {
-        match request {
-            EditRequest::Field { cue, path, value } => Edit::Field {
-                cue,
-                path,
-                value: value.as_ref().map(edit::from_json),
-            },
-            EditRequest::Send { cue, output, send } => Edit::Send {
-                cue,
-                output,
-                send: send.map(|s| SendEdit {
-                    level: s.level.db(),
-                    matrix: s.matrix.map(|m| {
-                        m.into_iter()
-                            .map(|(out, ins)| {
-                                (out, ins.into_iter().map(|(ch, l)| (ch, l.db())).collect())
-                            })
-                            .collect()
-                    }),
-                }),
-            },
-        }
-    }
 }
 
 /// The show after an edit, undo, redo or save.
@@ -528,6 +458,14 @@ fn handle(app: &AppHandle, shared: &Shared, live: &mut Option<Live>, command: Co
             let _ = reply.send(result);
             return;
         }
+        Command::Detail { cue, reply } => {
+            let result = match live.as_ref() {
+                Some(show) => editing::detail(&show.editing.doc, &show.source.media, &cue),
+                None => Err("no show is open".to_string()),
+            };
+            let _ = reply.send(result);
+            return;
+        }
         _ if live.is_none() => Err("no show is open".to_string()),
         command => {
             let show = live.as_mut().expect("checked above");
@@ -547,7 +485,8 @@ fn handle(app: &AppHandle, shared: &Shared, live: &mut Option<Live>, command: Co
                 | Command::Close
                 | Command::SetPatch { .. }
                 | Command::Edit { .. }
-                | Command::Save { .. } => unreachable!("handled above"),
+                | Command::Save { .. }
+                | Command::Detail { .. } => unreachable!("handled above"),
             };
             let events = show.runner.sync();
             send_events(app, &events);

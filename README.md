@@ -191,10 +191,19 @@ Open a show (or drop it on the window), and run it:
   `media/door.wav` is found as `door.wav` in it, then as `media/door.wav`,
   then by file name alone; anything not there is looked for beside the
   show. The app remembers the folder for each show.
-- **Editing** (under way: the inspector to edit cues in comes next). A
-  cue's fields can be changed in the open show: its outputs (send levels and
-  matrix), level, fade, waits, continue mode, name, number and notes; not
-  which cues there are or their files. A running cue plays on as it
+- **Editing:** the inspector under the cue list shows the standby cue's
+  fields. It's behind an Edit lock (locked at each start): **Edit → Unlock
+  editing**, or the inspector's lock button, lets you change them, and then
+  it stays on the cue you click or move to with ↑ ↓ (a GO doesn't take it
+  away). Number, name, notes, armed, pre- and post-wait (seconds, or
+  `500ms`, `1:23.5`), continue mode; for sound cues the level and the
+  sends: which of the show's outputs it plays to, each send's level (dB, or
+  `-inf`), and its matrix, a grid of output channels by file channels
+  (blank sends nothing), starting from the default. A cue with no sends plays
+  to the first output, so the last send can't be turned off: set it to
+  `-inf` to silence it. Fields keep a change on Enter or when you leave them
+  (Ctrl+Enter in notes). Which cues there are and their files aren't edited
+  here. A running cue plays on as it
   started; an edit applies from the cue's next start. Edits can be undone
   and redone (also after changing the device patch), and a dot by the show's
   title marks unsaved ones; opening another show, reloading, closing or

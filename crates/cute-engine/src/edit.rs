@@ -30,6 +30,12 @@ pub enum Edit {
         output: String,
         send: Option<SendEdit>,
     },
+    /// Set all of a cue's sends at once, in this order (one undo). Empty
+    /// removes `outputs`: the cue plays to the show's first output again.
+    Sends {
+        cue: String,
+        sends: Vec<(String, SendEdit)>,
+    },
 }
 
 /// A send: its level, and which file channels reach which output channels.
@@ -144,6 +150,11 @@ impl Document {
         &self.show
     }
 
+    /// A field of a cue as written (see [`cue_field`]).
+    pub fn cue_field(&self, cue: &str, name: &str) -> Option<&Value> {
+        cue_field(&self.value, &self.show, cue, name)
+    }
+
     /// Whether it has changed since it was read or last saved.
     pub fn changed(&self) -> bool {
         self.version != self.saved
@@ -247,18 +258,31 @@ pub fn apply(doc: &mut Value, show: &Show, edit: &Edit) -> Result<()> {
                 }
             }
         }
+        Edit::Sends { cue, sends } => {
+            for (output, _) in sends {
+                check_output(show, output)?;
+            }
+            check_send_cue(show, cue)?;
+            let map = cue_mapping(doc, show, cue)?;
+            let path = ["outputs".to_string()];
+            if sends.is_empty() {
+                remove_in(map, &path);
+                return Ok(());
+            }
+            let mut all = Mapping::new();
+            for (output, send) in sends {
+                if all
+                    .insert(Value::String(output.clone()), send_value(send))
+                    .is_some()
+                {
+                    return Err(EditError(format!("output {output:?} is sent to twice")));
+                }
+            }
+            set_in(map, &path, Value::Mapping(all), cue)
+        }
         Edit::Send { cue, output, send } => {
-            if show.output(output).is_none() {
-                return Err(EditError(format!(
-                    "the show has no audio output {output:?}"
-                )));
-            }
-            let found = show
-                .find(cue)
-                .ok_or_else(|| EditError(format!("no cue {cue:?}")))?;
-            if found.playback().is_none() && !is_fade(found) {
-                return Err(EditError(format!("{} has no sound to send", found.label())));
-            }
+            check_output(show, output)?;
+            check_send_cue(show, cue)?;
             let map = cue_mapping(doc, show, cue)?;
             let path = ["outputs".to_string(), output.clone()];
             match send {
@@ -270,6 +294,37 @@ pub fn apply(doc: &mut Value, show: &Show, edit: &Edit) -> Result<()> {
             }
         }
     }
+}
+
+fn check_output(show: &Show, output: &str) -> Result<()> {
+    if show.output(output).is_none() {
+        return Err(EditError(format!(
+            "the show has no audio output {output:?}"
+        )));
+    }
+    Ok(())
+}
+
+fn check_send_cue(show: &Show, cue: &str) -> Result<()> {
+    let found = show
+        .find(cue)
+        .ok_or_else(|| EditError(format!("no cue {cue:?}")))?;
+    if found.playback().is_none() && !is_fade(found) {
+        return Err(EditError(format!("{} has no sound to send", found.label())));
+    }
+    Ok(())
+}
+
+/// A field of a cue as the document has it (`notes`, say: fields the
+/// player doesn't read are kept, and can be shown and edited).
+pub fn cue_field<'a>(doc: &'a Value, show: &Show, id: &str, name: &str) -> Option<&'a Value> {
+    let place = place(show, id)?;
+    let mut at = doc.get("cue_lists")?.get(place[0])?;
+    for &i in &place[1..] {
+        at = at.get("cues")?.get(i)?;
+    }
+    let map = at.as_mapping()?;
+    map.get(key_of(map, name)?)
 }
 
 fn is_fade(cue: &Cue) -> bool {
@@ -522,6 +577,54 @@ cue_lists:
                 .outputs
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn all_sends_at_once_in_their_order() {
+        let mut d = doc();
+        let plain = |level: f64| SendEdit {
+            level,
+            matrix: None,
+        };
+        // A cue that plays to the first output by default gets two sends: one undo.
+        let id = match &d.show().find("g").unwrap().kind {
+            CueKind::Group { cues, .. } => cues[0].id.clone(),
+            _ => unreachable!(),
+        };
+        d.apply(&Edit::Sends {
+            cue: id.clone(),
+            sends: vec![("mains".into(), plain(0.0)), ("fx".into(), plain(-6.0))],
+        })
+        .unwrap();
+        let outputs = d.cue_field(&id, "outputs").unwrap().as_mapping().unwrap();
+        let keys: Vec<&str> = outputs.keys().filter_map(|k| k.as_str()).collect();
+        assert_eq!(keys, ["mains", "fx"]);
+        assert_eq!(outputs["fx"], -6);
+        d.undo();
+        assert!(d.cue_field(&id, "outputs").is_none());
+        assert!(!d.changed());
+        d.redo();
+        // None: back to the default.
+        d.apply(&Edit::Sends {
+            cue: id.clone(),
+            sends: vec![],
+        })
+        .unwrap();
+        assert!(d.cue_field(&id, "outputs").is_none());
+        // Refused: twice to one output, an output the show hasn't, a cue with no sound.
+        let twice = Edit::Sends {
+            cue: "a".into(),
+            sends: vec![("fx".into(), plain(0.0)), ("fx".into(), plain(-3.0))],
+        };
+        assert!(d.apply(&twice).unwrap_err().0.contains("twice"));
+        let missing = Edit::Sends {
+            cue: "a".into(),
+            sends: vec![("sub".into(), plain(0.0))],
+        };
+        assert!(d.apply(&missing).unwrap_err().0.contains("no audio output"));
+        // A field the player doesn't read is there to show.
+        assert_eq!(d.cue_field("a", "file").unwrap(), "a.wav");
+        assert!(d.cue_field("a", "notes").is_none());
     }
 
     #[test]

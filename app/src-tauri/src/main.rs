@@ -5,10 +5,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod control;
+mod editing;
 mod video;
 
-use control::{Command, EditRequest, EditView, OpenError, Patch, PatchHow, SaveProblem, ShowView};
+use control::{Command, EditView, OpenError, Patch, PatchHow, SaveProblem, ShowView};
 use cute_audio::patch_file::{self, PatchFile};
+use editing::{CueDetail, EditRequest};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -115,6 +117,16 @@ fn save_show(control: State<'_, Control>, overwrite: bool) -> Result<EditView, S
     answer
         .recv()
         .map_err(|_| failed("the player stopped while saving".to_string()))?
+}
+
+/// A cue's fields, as edited, for the inspector.
+#[tauri::command(async)]
+fn cue_detail(control: State<'_, Control>, cue: String) -> Result<CueDetail, String> {
+    let (reply, answer) = mpsc::channel();
+    control.send(Command::Detail { cue, reply })?;
+    answer
+        .recv()
+        .map_err(|_| "the player stopped".to_string())?
 }
 
 #[tauri::command]
@@ -319,6 +331,7 @@ fn main() {
             undo_edit,
             redo_edit,
             save_show,
+            cue_detail,
             initial_show,
             close_show,
             devices,

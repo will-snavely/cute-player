@@ -375,10 +375,149 @@ code {
   gap: 0;
 }
 
+.listcol {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
 .cuelist {
   flex: 1;
   overflow: auto;
   padding: 0.5rem 0 0.5rem 1rem;
+}
+tr.inspected td {
+  box-shadow: inset 0 1px 0 var(--accent), inset 0 -1px 0 var(--accent);
+}
+
+/* The inspector: the selected cue's fields, under the cue list. */
+.inspector {
+  flex: 0 0 auto;
+  max-height: 55%;
+  overflow: auto;
+  border-top: 1px solid var(--line);
+  background: var(--panel);
+  padding: 0.5rem 1rem 0.75rem;
+}
+.inspector-head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.6rem;
+  margin-bottom: 0.4rem;
+}
+.editing-badge {
+  color: var(--amber);
+  border: 1px solid var(--amber);
+  border-radius: 999px;
+  padding: 0 0.6rem;
+  font-size: 0.8rem;
+}
+/* The cue's own fields on the left, its sound on the right (stacked when narrow). */
+.inspector-body {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(22rem, 1fr));
+  gap: 0.5rem 2rem;
+  align-items: start;
+}
+.inspector-grid {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.5rem 0.9rem;
+}
+.inspector-grid label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.inspector-grid label.wide {
+  flex: 1 1 14rem;
+}
+.inspector-grid label.full {
+  flex: 1 1 100%;
+}
+.inspector-grid label.check {
+  flex-direction: row;
+  align-items: center;
+  gap: 0.35rem;
+  padding-bottom: 0.35rem;
+}
+.inspector input[type="text"],
+.inspector select,
+.inspector textarea {
+  font: inherit;
+  font-size: 0.9rem;
+  color: var(--text);
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 0.25rem 0.45rem;
+  user-select: text;
+}
+.inspector textarea {
+  resize: vertical;
+  width: 100%;
+  box-sizing: border-box;
+}
+.inspector input.short {
+  width: 5rem;
+}
+.inspector input.cell {
+  width: 3.6rem;
+  text-align: right;
+}
+.inspector input:disabled,
+.inspector select:disabled,
+.inspector textarea:disabled {
+  opacity: 0.75;
+  cursor: default;
+}
+.inspector input:focus,
+.inspector select:focus,
+.inspector textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+.inspector table thead th {
+  background: transparent;
+  position: static;
+  font-size: 0.8rem;
+  font-weight: normal;
+  color: var(--muted);
+}
+.inspector table.sends {
+  width: auto;
+  margin-top: 0.4rem;
+  font-size: 0.9rem;
+}
+.inspector table.sends th,
+.inspector table.sends td {
+  text-align: left;
+  padding: 0.15rem 0.5rem 0.15rem 0;
+  border: none;
+}
+.inspector table.sends tr.off td:nth-child(2) {
+  opacity: 0.6;
+}
+.inspector .matrix table {
+  width: auto;
+}
+.inspector .matrix th {
+  background: transparent;
+  position: static;
+  font-weight: normal;
+  color: var(--muted);
+  padding-right: 0.4rem;
+  text-align: right;
+}
+.matrix-buttons {
+  display: flex;
+  gap: 0.6rem;
+  align-items: center;
+  margin: 0.2rem 0 0.4rem;
 }
 table {
   width: 100%;

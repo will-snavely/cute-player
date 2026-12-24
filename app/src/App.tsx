@@ -8,10 +8,12 @@ import {
   onError,
   onStatus,
   player,
+  type CueDetail,
   type CueRow,
   type Device,
   type DisplayPatch,
   type DisplayPatchView,
+  type EditRequest,
   type EditView,
   type OpenError,
   type Patch,
@@ -22,6 +24,7 @@ import {
   type Status,
 } from "./api";
 import { DisplayPatchDialog } from "./DisplayPatchDialog";
+import { Inspector } from "./Inspector";
 import { Menu, MenuBar, MenuItem, MenuNote, MenuSeparator } from "./Menu";
 import { PatchDialog } from "./PatchDialog";
 
@@ -164,6 +167,11 @@ export default function App() {
   /** The patch file beside the show that its device patch came from, if it did. */
   const [patchFile, setPatchFile] = useState<string | null>(null);
   const [recent, setRecent] = useState<string[]>(recentShows);
+  /** The cue clicked last (the inspector shows it; else the standby cue). */
+  const [selected, setSelected] = useState<string | null>(null);
+  const [detail, setDetail] = useState<CueDetail | null>(null);
+  /** The Edit lock: cues can be edited only while it's off. Locked at each start. */
+  const [unlocked, setUnlocked] = useState(false);
   const noticeId = useRef(0);
   const showRef = useRef<ShowView | null>(null);
   showRef.current = show;
@@ -317,6 +325,7 @@ export default function App() {
         setPatchFile(audioFromFile ? besideFile : null);
         if (besideFile) notify(`Using the patch in ${baseName(besideFile)}.`);
         setShow(view);
+        setSelected(null);
         setListId(view.lists[0]?.id ?? null);
         setStatus(null);
         setLog([]);
@@ -588,6 +597,7 @@ export default function App() {
       if (!list || list.cues.length === 0) return;
       const i = list.cues.findIndex((c) => c.id === playhead);
       const next = i < 0 ? 0 : Math.min(list.cues.length - 1, Math.max(0, i + by));
+      setSelected(list.cues[next].id);
       call(player.standby(list.id, list.cues[next].id));
     },
     [list, playhead, call],
@@ -651,6 +661,41 @@ export default function App() {
   }, [go, stopAll, moveStandby, chooseFile, saveShow, undo, redo]);
 
   const standbyRow = playhead ? cues.get(playhead) : undefined;
+
+  // The inspector's cue: locked, the standby cue; editing, the one clicked or
+  // moved to last (so a GO doesn't take it away mid-edit).
+  const inspected = unlocked && selected && cues.has(selected) ? selected : playhead;
+  const lists = show?.lists;
+  useEffect(() => {
+    if (!inspected || !lists) {
+      setDetail(null);
+      return;
+    }
+    let current = true;
+    player
+      .cueDetail(inspected)
+      .then((d) => current && setDetail(d))
+      .catch(() => current && setDetail(null));
+    return () => {
+      current = false;
+    };
+    // Again after each edit (which gives new lists).
+  }, [inspected, lists]);
+
+  const editCue = useCallback(
+    (edit: EditRequest): Promise<boolean> =>
+      player
+        .edit(edit)
+        .then((view) => {
+          edited(view);
+          return true;
+        })
+        .catch((e) => {
+          notify(`Not changed: ${errorText(e)}`);
+          return false;
+        }),
+    [edited, notify],
+  );
 
   return (
     <div className="app">
@@ -727,6 +772,17 @@ export default function App() {
               Redo
             </MenuItem>
             <MenuSeparator />
+            <MenuItem
+              checked={unlocked}
+              onSelect={() => {
+                if (!unlocked) setSelected(playhead);
+                setUnlocked(!unlocked);
+              }}
+              disabled={!show}
+              title="Allow editing cues in the inspector; lock it again for the show"
+            >
+              Unlock editing
+            </MenuItem>
             <MenuNote>Running cues play on as they started; an edit applies from a cue's next start.</MenuNote>
           </Menu>
 
@@ -971,6 +1027,7 @@ export default function App() {
           )}
 
           <div className="panes">
+            <div className="listcol">
             <section className="cuelist">
               <table>
                 <thead>
@@ -993,6 +1050,7 @@ export default function App() {
                       c.id === playhead ? "standby" : "",
                       run ? (run.paused ? "paused" : "running") : "",
                       c.armed ? "" : "disarmed",
+                      unlocked && c.id === inspected ? "inspected" : "",
                     ].join(" ");
                     const fraction = run && run.duration ? Math.min(1, Math.max(0, run.elapsed / run.duration)) : 0;
                     return (
@@ -1000,7 +1058,10 @@ export default function App() {
                         key={c.id}
                         className={classes}
                         ref={c.id === playhead ? (el) => el?.scrollIntoView({ block: "nearest" }) : undefined}
-                        onClick={() => call(player.standby(list.id, c.id))}
+                        onClick={() => {
+                          setSelected(c.id);
+                          call(player.standby(list.id, c.id));
+                        }}
                       >
                         <td className="mark">{c.id === playhead ? "▶" : run ? (run.paused ? "❚❚" : "●") : ""}</td>
                         <td>{c.number}</td>
@@ -1020,6 +1081,20 @@ export default function App() {
                 </tbody>
               </table>
             </section>
+            {detail && (
+              <Inspector
+                detail={detail}
+                locked={!unlocked}
+                onUnlock={() => {
+                  setSelected(inspected);
+                  setUnlocked(true);
+                }}
+                onEdit={editCue}
+                onProblem={notify}
+                targetLabel={(id) => label(cues.get(id), id)}
+              />
+            )}
+            </div>
 
             <aside className="side">
               <h2>Running</h2>

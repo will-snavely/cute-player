@@ -56,12 +56,51 @@ export type EditRequest =
   /** Set a field (`path` into the cue: ["pre_wait"], ["fade", "duration"]...); null removes it. */
   | { kind: "field"; cue: string; path: string[]; value: unknown }
   /** Set one of a cue's sends; null removes it. `matrix`: output channel -> [file channel, level][]. */
-  | {
-      kind: "send";
-      cue: string;
-      output: string;
-      send: { level: Level; matrix: [string, [number, Level][]][] | null } | null;
-    };
+  | { kind: "send"; cue: string; output: string; send: Send | null }
+  /** Set all of a cue's sends, in order (one undo); [] plays it to the show's first output. */
+  | { kind: "sends"; cue: string; sends: (Send & { output: string })[] };
+
+/** Output channel -> [file channel from 1, level][]; a channel left out gets nothing. */
+export type Matrix = [string, [number, Level][]][];
+
+/** A send: its level, and a matrix (null: the default one). */
+export interface Send {
+  level: Level;
+  matrix: Matrix | null;
+}
+
+/** A cue's fields as the inspector shows them (from the show as edited). */
+export interface CueDetail {
+  id: string;
+  kind: string;
+  number: string;
+  name: string;
+  notes: string;
+  armed: boolean;
+  pre_wait: number;
+  post_wait: number;
+  continue: Continue;
+  target: string | null;
+  /** For cues with sound (audio, video). */
+  sound: SoundDetail | null;
+}
+
+export interface SoundDetail {
+  level: Level;
+  /** The file's channels, when known. */
+  file_channels: number | null;
+  /** As written, in order. Empty: the show's first output at 0 dB, default matrix. */
+  sends: (Send & { output: string })[];
+  outputs: OutputDetail[];
+}
+
+export interface OutputDetail {
+  id: string;
+  name: string;
+  channels: string[];
+  /** What a send with no matrix does with this file (when its channels are known). */
+  default_matrix: Matrix | null;
+}
 
 /** The show after an edit, undo, redo or save. */
 export interface EditView {
@@ -259,6 +298,7 @@ export const player = {
   setPatch: (patch: Patch) => invoke<ShowView>("set_patch", { patch }),
   /** Running cues play on as they started; an edit applies from a cue's next start. */
   edit: (edit: EditRequest) => invoke<EditView>("edit_cue", { edit }),
+  cueDetail: (cue: string) => invoke<CueDetail>("cue_detail", { cue }),
   undo: () => invoke<EditView>("undo_edit"),
   redo: () => invoke<EditView>("redo_edit"),
   /** Write the show file; `overwrite` even if it changed on disk. Fails with a SaveProblem. */
