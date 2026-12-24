@@ -4,11 +4,13 @@
 //! - [`engine`]: the cue engine, driven by the caller's clock.
 //! - [`runner`]: the engine plus outputs ([`CueOutput`]) that play its cues.
 //! - [`conformance`]: runs cute's conformance cases against the engine.
+//! - [`edit`]: changing a show's cues in its document, with undo.
 //!
 //! No audio here: the engine says what should sound and how loud; outputs
 //! (cute-audio's, for sound) play it.
 
 pub mod conformance;
+pub mod edit;
 pub mod engine;
 pub mod runner;
 pub mod show;

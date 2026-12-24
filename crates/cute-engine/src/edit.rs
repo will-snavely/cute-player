@@ -1,0 +1,539 @@
+//! Editing a show: changes to its document (the show file's whole contents,
+//! every field kept, not just what the player reads), each checked by
+//! loading the result. With undo and redo; writing the file is the caller's.
+//!
+//! A cue is found by its id in the loaded show, then at the same place in
+//! the document (the show keeps the document's order, one cue for one), so
+//! cues without an id in the file (given one when loaded) can be edited too.
+//! Edits change fields, never which cues there are or where.
+
+use crate::show::{Cue, Matrix, Show};
+use serde_yaml_ng::{Mapping, Value};
+use std::fmt;
+
+/// A change to one cue.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Edit {
+    /// Set a field of a cue: `path` into its mapping (`["pre_wait"]`,
+    /// `["outputs", "mains", "level"]`), making mappings on the way as
+    /// needed. None removes it, and then any mapping it leaves empty.
+    Field {
+        cue: String,
+        path: Vec<String>,
+        value: Option<Value>,
+    },
+    /// Set one of a cue's sends (written as just a level when it has no
+    /// matrix). None removes it; with its last send gone, `outputs` goes
+    /// too, and the cue plays to the show's first output again.
+    Send {
+        cue: String,
+        output: String,
+        send: Option<SendEdit>,
+    },
+}
+
+/// A send: its level, and which file channels reach which output channels.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SendEdit {
+    /// dB; -inf is silent.
+    pub level: f64,
+    /// Output channel -> (file channel from 1, dB). None: the default matrix.
+    pub matrix: Option<Matrix>,
+}
+
+/// Why an edit wasn't made.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EditError(pub String);
+
+impl fmt::Display for EditError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for EditError {}
+
+type Result<T> = std::result::Result<T, EditError>;
+
+/// A level as cute writes it: a whole number plainly, silence as "-inf".
+pub fn level_value(db: f64) -> Value {
+    if db == f64::NEG_INFINITY {
+        Value::String("-inf".into())
+    } else {
+        number_value(db)
+    }
+}
+
+/// A number, whole ones without a decimal point.
+pub fn number_value(n: f64) -> Value {
+    if n.fract() == 0.0 && n.abs() < 1e15 {
+        Value::Number((n as i64).into())
+    } else {
+        Value::Number(n.into())
+    }
+}
+
+/// A show being edited: its document, the show loaded from it, and the
+/// documents before (undo) and after (redo).
+#[derive(Debug, Clone)]
+pub struct Document {
+    value: Value,
+    show: Show,
+    /// Each state has a number, so "changed since saved" survives undo.
+    version: u64,
+    next: u64,
+    saved: u64,
+    undo: Vec<(Value, Show, u64)>,
+    redo: Vec<(Value, Show, u64)>,
+}
+
+/// How many edits can be undone.
+const HISTORY: usize = 500;
+
+impl Document {
+    /// A document as read from its file: YAML or JSON text.
+    pub fn parse(text: &str) -> std::result::Result<Document, String> {
+        let value: Value =
+            serde_yaml_ng::from_str(text).map_err(|e| format!("not a show file: {e}"))?;
+        Document::new(value)
+    }
+
+    /// A document, as saved (not changed).
+    pub fn new(value: Value) -> std::result::Result<Document, String> {
+        let show = Show::from_value(&value).map_err(|e| e.to_string())?;
+        Ok(Document {
+            value,
+            show,
+            version: 0,
+            next: 1,
+            saved: 0,
+            undo: Vec::new(),
+            redo: Vec::new(),
+        })
+    }
+
+    /// The whole document.
+    pub fn value(&self) -> &Value {
+        &self.value
+    }
+
+    /// The show as loaded from the document now.
+    pub fn show(&self) -> &Show {
+        &self.show
+    }
+
+    /// Whether it has changed since it was read or last saved.
+    pub fn changed(&self) -> bool {
+        self.version != self.saved
+    }
+
+    /// Mark it saved as it is now.
+    pub fn saved(&mut self) {
+        self.saved = self.version;
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    /// Make an edit, if the show still loads after it (else nothing changes
+    /// and the error says why). The show as it is now.
+    pub fn apply(&mut self, edit: &Edit) -> Result<&Show> {
+        let mut value = self.value.clone();
+        apply(&mut value, &self.show, edit)?;
+        if value == self.value {
+            return Ok(&self.show);
+        }
+        let show = Show::from_value(&value).map_err(|e| EditError(e.to_string()))?;
+        let before = std::mem::replace(&mut self.value, value);
+        let shown = std::mem::replace(&mut self.show, show);
+        self.undo.push((before, shown, self.version));
+        if self.undo.len() > HISTORY {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+        self.version = self.next;
+        self.next += 1;
+        Ok(&self.show)
+    }
+
+    /// Undo the last edit; the show as it is then.
+    pub fn undo(&mut self) -> Option<&Show> {
+        let (value, show, version) = self.undo.pop()?;
+        let now = (
+            std::mem::replace(&mut self.value, value),
+            std::mem::replace(&mut self.show, show),
+            std::mem::replace(&mut self.version, version),
+        );
+        self.redo.push(now);
+        Some(&self.show)
+    }
+
+    /// Redo the last edit undone; the show as it is then.
+    pub fn redo(&mut self) -> Option<&Show> {
+        let (value, show, version) = self.redo.pop()?;
+        let now = (
+            std::mem::replace(&mut self.value, value),
+            std::mem::replace(&mut self.show, show),
+            std::mem::replace(&mut self.version, version),
+        );
+        self.undo.push(now);
+        Some(&self.show)
+    }
+}
+
+/// Make an edit to a show's document; `show` is the show loaded from it
+/// (to find cues by id). Doesn't check that the result loads.
+pub fn apply(doc: &mut Value, show: &Show, edit: &Edit) -> Result<()> {
+    match edit {
+        Edit::Field { cue, path, value } => {
+            if path.is_empty() {
+                return Err(EditError("which field?".into()));
+            }
+            let map = cue_mapping(doc, show, cue)?;
+            match value {
+                Some(v) => set_in(map, path, v.clone(), cue),
+                None => {
+                    remove_in(map, path);
+                    Ok(())
+                }
+            }
+        }
+        Edit::Send { cue, output, send } => {
+            if show.output(output).is_none() {
+                return Err(EditError(format!(
+                    "the show has no audio output {output:?}"
+                )));
+            }
+            let found = show
+                .find(cue)
+                .ok_or_else(|| EditError(format!("no cue {cue:?}")))?;
+            if found.playback().is_none() && !is_fade(found) {
+                return Err(EditError(format!("{} has no sound to send", found.label())));
+            }
+            let map = cue_mapping(doc, show, cue)?;
+            let path = ["outputs".to_string(), output.clone()];
+            match send {
+                Some(s) => set_in(map, &path, send_value(s), cue),
+                None => {
+                    remove_in(map, &path);
+                    Ok(())
+                }
+            }
+        }
+    }
+}
+
+fn is_fade(cue: &Cue) -> bool {
+    matches!(cue.kind, crate::show::CueKind::Fade(_))
+}
+
+/// A send as cute writes it: a level alone, or {level, matrix}.
+fn send_value(send: &SendEdit) -> Value {
+    let Some(matrix) = &send.matrix else {
+        return level_value(send.level);
+    };
+    let mut rows = Mapping::new();
+    for (channel, sources) in matrix {
+        let mut row = Mapping::new();
+        for (file_channel, db) in sources {
+            row.insert(
+                Value::Number(u64::from(*file_channel).into()),
+                level_value(*db),
+            );
+        }
+        rows.insert(Value::String(channel.clone()), Value::Mapping(row));
+    }
+    let mut m = Mapping::new();
+    m.insert("level".into(), level_value(send.level));
+    m.insert("matrix".into(), Value::Mapping(rows));
+    Value::Mapping(m)
+}
+
+/// Where a cue is: its list's index, then its index in each sequence down.
+fn place(show: &Show, id: &str) -> Option<Vec<usize>> {
+    fn within(cues: &[Cue], id: &str, path: &mut Vec<usize>) -> bool {
+        for (i, cue) in cues.iter().enumerate() {
+            path.push(i);
+            if cue.id == id || within(cue.children(), id, path) {
+                return true;
+            }
+            path.pop();
+        }
+        false
+    }
+    for (l, list) in show.cue_lists.iter().enumerate() {
+        let mut path = vec![l];
+        if within(&list.cues, id, &mut path) {
+            return Some(path);
+        }
+    }
+    None
+}
+
+/// A cue's mapping in the document.
+fn cue_mapping<'a>(doc: &'a mut Value, show: &Show, id: &str) -> Result<&'a mut Mapping> {
+    let place = place(show, id).ok_or_else(|| EditError(format!("no cue {id:?}")))?;
+    let lost = || EditError(format!("cue {id:?} isn't where the show says it is"));
+    let mut at = doc
+        .get_mut("cue_lists")
+        .and_then(|l| l.get_mut(place[0]))
+        .ok_or_else(lost)?;
+    for &i in &place[1..] {
+        at = at
+            .get_mut("cues")
+            .and_then(|c| c.get_mut(i))
+            .ok_or_else(lost)?;
+    }
+    match at {
+        Value::Mapping(m) => Ok(m),
+        _ => Err(lost()),
+    }
+}
+
+/// The key in `map` written as `name` (a string, or a number like 1 for "1").
+fn key_of(map: &Mapping, name: &str) -> Option<Value> {
+    map.keys()
+        .find(|k| match k {
+            Value::String(s) => s == name,
+            Value::Number(n) => n.to_string() == name,
+            Value::Bool(b) => b.to_string() == name,
+            _ => false,
+        })
+        .cloned()
+}
+
+fn set_in(map: &mut Mapping, path: &[String], value: Value, cue: &str) -> Result<()> {
+    let (name, rest) = path.split_first().expect("a path");
+    let key = key_of(map, name).unwrap_or_else(|| Value::String(name.clone()));
+    if rest.is_empty() {
+        // An existing key keeps its place in the mapping.
+        map.insert(key, value);
+        return Ok(());
+    }
+    let inner = map
+        .entry(key)
+        .or_insert_with(|| Value::Mapping(Mapping::new()));
+    match inner {
+        Value::Mapping(m) => set_in(m, rest, value, cue),
+        _ => Err(EditError(format!(
+            "cue {cue:?}: {name} isn't a mapping, so it has no {}",
+            rest.join(".")
+        ))),
+    }
+}
+
+/// Remove the field at `path`; then any mapping on the way it left empty.
+fn remove_in(map: &mut Mapping, path: &[String]) {
+    let (name, rest) = path.split_first().expect("a path");
+    let Some(key) = key_of(map, name) else {
+        return;
+    };
+    if rest.is_empty() {
+        map.shift_remove(&key);
+        return;
+    }
+    if let Some(Value::Mapping(inner)) = map.get_mut(&key) {
+        remove_in(inner, rest);
+        if inner.is_empty() {
+            map.shift_remove(&key);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::show::CueKind;
+
+    const SHOW: &str = "cute: 1
+title: Edits
+notes_for_crew: kept as it is   # the player doesn't read this
+audio:
+  outputs: [{id: mains, channels: [L, R]}, {id: fx, channels: 1}]
+cue_lists:
+  - id: main
+    cues:
+      - {type: audio, id: a, file: a.wav, level: -6, outputs: {mains: 0}}
+      - type: group
+        id: g
+        cues:
+          - {type: audio, file: b.wav}
+      - {type: fade, id: f, target: a, level: -20, duration: 3}
+";
+
+    fn doc() -> Document {
+        Document::parse(SHOW).unwrap()
+    }
+
+    fn field(cue: &str, path: &[&str], value: Option<Value>) -> Edit {
+        Edit::Field {
+            cue: cue.into(),
+            path: path.iter().map(|s| s.to_string()).collect(),
+            value,
+        }
+    }
+
+    fn level(show: &Show, cue: &str) -> f64 {
+        show.find(cue).unwrap().playback().unwrap().level
+    }
+
+    #[test]
+    fn a_field_changes_and_everything_else_is_kept() {
+        let mut d = doc();
+        d.apply(&field("a", &["level"], Some(level_value(-3.0))))
+            .unwrap();
+        assert_eq!(level(d.show(), "a"), -3.0);
+        assert!(d.changed());
+        let text = serde_yaml_ng::to_string(d.value()).unwrap();
+        assert!(text.contains("notes_for_crew: kept as it is"), "{text}");
+        assert!(text.contains("level: -3\n"), "{text}");
+        // Keys stay in their places.
+        let a = &d.value()["cue_lists"][0]["cues"][0];
+        let keys: Vec<&str> = a
+            .as_mapping()
+            .unwrap()
+            .keys()
+            .filter_map(|k| k.as_str())
+            .collect();
+        assert_eq!(keys, ["type", "id", "file", "level", "outputs"]);
+    }
+
+    #[test]
+    fn a_cue_without_an_id_is_found_by_its_place() {
+        let mut d = doc();
+        let id = match &d.show().find("g").unwrap().kind {
+            CueKind::Group { cues, .. } => cues[0].id.clone(),
+            _ => unreachable!(),
+        };
+        d.apply(&field(&id, &["pre_wait"], Some(number_value(1.5))))
+            .unwrap();
+        assert_eq!(d.show().find(&id).unwrap().pre_wait, 1.5);
+        assert_eq!(
+            d.value()["cue_lists"][0]["cues"][1]["cues"][0]["pre_wait"],
+            1.5
+        );
+        assert!(
+            d.value()["cue_lists"][0]["cues"][1]["cues"][0]
+                .get("id")
+                .is_none(),
+            "no id written"
+        );
+    }
+
+    #[test]
+    fn sends_are_written_as_cute_writes_them() {
+        let mut d = doc();
+        let send = |output: &str, send: Option<SendEdit>| Edit::Send {
+            cue: "a".into(),
+            output: output.into(),
+            send,
+        };
+        d.apply(&send(
+            "fx",
+            Some(SendEdit {
+                level: f64::NEG_INFINITY,
+                matrix: Some(vec![("1".into(), vec![(1, -3.0), (2, -3.0)])]),
+            }),
+        ))
+        .unwrap();
+        let outputs = &d.value()["cue_lists"][0]["cues"][0]["outputs"];
+        assert_eq!(outputs["mains"], 0);
+        assert_eq!(outputs["fx"]["level"], "-inf");
+        assert_eq!(outputs["fx"]["matrix"]["1"][1], -3);
+        let p = d.show().find("a").unwrap().playback().unwrap().clone();
+        assert_eq!(p.outputs.len(), 2);
+        assert_eq!(
+            p.outputs[1].1.matrix.as_ref().unwrap()[0].1,
+            [(1, -3.0), (2, -3.0)]
+        );
+
+        // Back to a plain level; then both removed: outputs goes.
+        d.apply(&send(
+            "fx",
+            Some(SendEdit {
+                level: -10.0,
+                matrix: None,
+            }),
+        ))
+        .unwrap();
+        assert_eq!(d.value()["cue_lists"][0]["cues"][0]["outputs"]["fx"], -10);
+        d.apply(&send("fx", None)).unwrap();
+        d.apply(&send("mains", None)).unwrap();
+        assert!(
+            d.value()["cue_lists"][0]["cues"][0]
+                .get("outputs")
+                .is_none()
+        );
+        assert!(
+            d.show()
+                .find("a")
+                .unwrap()
+                .playback()
+                .unwrap()
+                .outputs
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn edits_that_wouldnt_load_are_refused() {
+        let mut d = doc();
+        let err = d
+            .apply(&field("a", &["level"], Some(level_value(30.0))))
+            .unwrap_err();
+        assert!(err.0.contains("+24 dB limit"), "{err}");
+        assert!(!d.changed(), "nothing changed");
+        let err = d
+            .apply(&Edit::Send {
+                cue: "a".into(),
+                output: "sub".into(),
+                send: None,
+            })
+            .unwrap_err();
+        assert!(err.0.contains("no audio output \"sub\""), "{err}");
+        let err = d
+            .apply(&field("a", &["level", "x"], Some(number_value(1.0))))
+            .unwrap_err();
+        assert!(err.0.contains("level isn't a mapping"), "{err}");
+        let err = d.apply(&field("nope", &["level"], None)).unwrap_err();
+        assert!(err.0.contains("no cue \"nope\""), "{err}");
+    }
+
+    #[test]
+    fn undo_and_redo_and_what_counts_as_changed() {
+        let mut d = doc();
+        d.apply(&field("f", &["duration"], Some(number_value(8.0))))
+            .unwrap();
+        d.apply(&field("a", &["level"], Some(level_value(-1.0))))
+            .unwrap();
+        d.saved();
+        assert!(!d.changed());
+        assert_eq!(level(d.undo().unwrap(), "a"), -6.0);
+        assert!(d.changed(), "undone past the save");
+        assert_eq!(level(d.redo().unwrap(), "a"), -1.0);
+        assert!(!d.changed(), "back where it was saved");
+        d.undo();
+        d.undo();
+        assert!(d.undo().is_none());
+        let fade = |s: &Show| match &s.find("f").unwrap().kind {
+            CueKind::Fade(f) => f.duration,
+            _ => unreachable!(),
+        };
+        assert_eq!(fade(d.show()), 3.0);
+        // A new edit drops what could be redone.
+        d.apply(&field("f", &["curve"], Some("linear".into())))
+            .unwrap();
+        assert!(!d.can_redo());
+        // Making no difference isn't an edit.
+        let before = d.can_undo();
+        d.apply(&field("f", &["curve"], Some("linear".into())))
+            .unwrap();
+        assert_eq!(d.can_undo(), before);
+        assert_eq!(d.undo.len(), 1);
+    }
+}

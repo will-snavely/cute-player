@@ -12,6 +12,7 @@ use crate::show::*;
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
 use std::fmt;
+use std::rc::Rc;
 
 pub const FLOOR_DB: f64 = -120.0;
 pub const PANIC_TIME: f64 = 1.0;
@@ -267,6 +268,9 @@ struct Sound {
 #[derive(Debug)]
 struct Run {
     cue: String,
+    /// The cue as it was when this run started: a run plays on as it
+    /// started, even if the show is edited meanwhile (see `update_show`).
+    def: Rc<Cue>,
     list: String,
     scope: Option<RunId>,
     clock: ClockId,
@@ -317,7 +321,7 @@ pub struct Engine {
     pub events: Vec<Event>,
     pub panic_time: f64,
     pub playheads: Vec<(String, Option<String>)>,
-    cues: HashMap<String, Cue>,
+    cues: HashMap<String, Rc<Cue>>,
     places: HashMap<String, Place>,
     media: HashMap<String, MediaInfo>,
     cue_triggers: HashMap<(String, bool), Vec<(String, f64)>>,
@@ -371,27 +375,7 @@ impl Engine {
         for list in engine.show.cue_lists.clone() {
             engine.index(&list.cues, &list.id, None, &mut order);
         }
-        for cue in engine.show.walk() {
-            for trigger in &cue.triggers {
-                match trigger {
-                    Trigger::Cue {
-                        cue: source,
-                        event,
-                        offset,
-                    } => engine
-                        .cue_triggers
-                        .entry((source.clone(), *event == CueEvent::Start))
-                        .or_default()
-                        .push((cue.id.clone(), *offset)),
-                    Trigger::Hotkey(key) => engine
-                        .hotkeys
-                        .entry(key.clone())
-                        .or_default()
-                        .push(cue.id.clone()),
-                    Trigger::Other(_) => {}
-                }
-            }
-        }
+        engine.index_triggers();
         let mut infos = HashMap::new();
         for cue in engine.show.walk() {
             if let Some(p) = cue.playback() {
@@ -411,10 +395,89 @@ impl Engine {
         self.rng = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
     }
 
+    /// Take in an edited show, whose cues are where they were (the same
+    /// lists and cues, by id, in the same places) and play the same files.
+    /// Cues use their new definitions from their next start; cues running
+    /// now play on as they started. Playheads, pendings and clocks carry on.
+    /// A show whose cues moved, came or went, or changed file isn't taken
+    /// (reopen it instead).
+    pub fn update_show(&mut self, show: Show) -> Result<()> {
+        fn shape(show: &Show) -> Vec<(String, String, Option<String>)> {
+            fn walk(
+                cues: &[Cue],
+                list: &str,
+                parent: Option<&str>,
+                out: &mut Vec<(String, String, Option<String>)>,
+            ) {
+                for cue in cues {
+                    out.push((cue.id.clone(), list.to_string(), parent.map(str::to_string)));
+                    walk(cue.children(), list, Some(&cue.id), out);
+                }
+            }
+            let mut out = Vec::new();
+            for list in &show.cue_lists {
+                out.push((list.id.clone(), String::new(), None));
+                walk(&list.cues, &list.id, None, &mut out);
+            }
+            out
+        }
+        if shape(&show) != shape(&self.show) {
+            return Err(EngineError(
+                "the show's cues were added, removed or moved: reopen it".into(),
+            ));
+        }
+        let file = |s: &Show, id: &str| {
+            s.find(id)
+                .and_then(|c| c.playback())
+                .map(|p| s.media_path(&p.media))
+        };
+        for cue in show.walk() {
+            if file(&show, &cue.id) != file(&self.show, &cue.id) {
+                return Err(EngineError(format!(
+                    "{}: its file changed: reopen the show",
+                    cue.label()
+                )));
+            }
+        }
+        for cue in show.walk() {
+            self.cues.insert(cue.id.clone(), Rc::new(cue.clone()));
+        }
+        self.show = show;
+        self.cue_triggers.clear();
+        self.hotkeys.clear();
+        self.index_triggers();
+        Ok(())
+    }
+
+    /// Who triggers whom: cue triggers and hotkeys, from the show.
+    fn index_triggers(&mut self) {
+        for cue in self.show.walk() {
+            for trigger in &cue.triggers {
+                match trigger {
+                    Trigger::Cue {
+                        cue: source,
+                        event,
+                        offset,
+                    } => self
+                        .cue_triggers
+                        .entry((source.clone(), *event == CueEvent::Start))
+                        .or_default()
+                        .push((cue.id.clone(), *offset)),
+                    Trigger::Hotkey(key) => self
+                        .hotkeys
+                        .entry(key.clone())
+                        .or_default()
+                        .push(cue.id.clone()),
+                    Trigger::Other(_) => {}
+                }
+            }
+        }
+    }
+
     fn index(&mut self, cues: &[Cue], list: &str, parent: Option<&str>, order: &mut usize) {
         let siblings = std::rc::Rc::new(cues.iter().map(|c| c.id.clone()).collect::<Vec<_>>());
         for (index, cue) in cues.iter().enumerate() {
-            self.cues.insert(cue.id.clone(), cue.clone());
+            self.cues.insert(cue.id.clone(), Rc::new(cue.clone()));
             self.places.insert(
                 cue.id.clone(),
                 Place {
@@ -639,7 +702,7 @@ impl Engine {
             .iter()
             .map(|&run| {
                 let r = &self.runs[run];
-                let pre_wait = self.cues[&r.cue].pre_wait;
+                let pre_wait = r.def.pre_wait;
                 let elapsed = self.local(r.clock, self.now) - pre_wait;
                 let duration = if !r.acting {
                     None
@@ -890,6 +953,7 @@ impl Engine {
     fn cue(&self, id: &str) -> Result<&Cue> {
         self.cues
             .get(id)
+            .map(|c| c.as_ref())
             .ok_or_else(|| EngineError(format!("no cue {id:?}")))
     }
 
@@ -1017,13 +1081,15 @@ impl Engine {
         if self.is_list(id) {
             return self.go(id);
         }
-        let cue = self.cue(id)?.clone();
+        self.cue(id)?;
+        let cue = Rc::clone(&self.cues[id]);
         if let Some(run) = self.active_run(id) {
             return self.retrigger(run, scope);
         }
         let clock = self.new_clock();
         self.runs.push(Run {
             cue: id.to_string(),
+            def: Rc::clone(&cue),
             list: self.places[id].list.clone(),
             scope,
             clock,
@@ -1052,7 +1118,7 @@ impl Engine {
     fn action(&mut self, run: RunId) -> Result<()> {
         self.runs[run].acting = true;
         let id = self.runs[run].cue.clone();
-        let cue = self.cues[&id].clone();
+        let cue = Rc::clone(&self.runs[run].def);
         self.emit(EventKind::Action, Some(&id), None);
         let armed = cue.armed;
         match &cue.kind {
@@ -1132,7 +1198,7 @@ impl Engine {
         let id = self.runs[run].cue.clone();
         self.emit(EventKind::End, Some(&id), None);
         self.fire_cue_triggers(&id, false);
-        let cue = &self.cues[&id];
+        let cue = &self.runs[run].def;
         let (mode, post_wait) = (cue.continue_mode, cue.post_wait);
         if mode == ContinueMode::AutoFollow && self.continues(&id) {
             let clock = self.new_clock();
@@ -1632,7 +1698,7 @@ impl Engine {
         let Some(fade) = ramp.fade else {
             return (None, 0.0);
         };
-        let duration = match &self.cues[&self.runs[fade].cue].kind {
+        let duration = match &self.runs[fade].def.kind {
             CueKind::Fade(f) => f.duration,
             _ => 0.0,
         };
@@ -1682,7 +1748,7 @@ impl Engine {
         let t = self.runs[run].end_timer.take();
         self.cancel(t);
         let hold = matches!(
-            self.cues[&self.runs[run].cue].kind,
+            self.runs[run].def.kind,
             CueKind::Video {
                 hold_last_frame: true,
                 ..
@@ -1751,7 +1817,7 @@ impl Engine {
 
     /// fade_in / fade_out, in dB (§4.1).
     fn envelope(&self, run: RunId) -> f64 {
-        let cue = &self.cues[&self.runs[run].cue];
+        let cue = &self.runs[run].def;
         let Some(p) = cue.playback() else { return 0.0 };
         let played = self.local(self.runs[run].clock, self.now) - cue.pre_wait;
         let mut db = 0.0;
@@ -1791,7 +1857,7 @@ impl Engine {
     /// comes up from nothing over the first `fade_in` seconds of the action
     /// and goes down to nothing over the last `fade_out` (as the sound does, §4.1).
     fn picture_envelope(&self, run: RunId) -> f64 {
-        let cue = &self.cues[&self.runs[run].cue];
+        let cue = &self.runs[run].def;
         let (media, looped, duration) = match &cue.kind {
             CueKind::Video { playback, .. } => (&playback.media, playback.looped, None),
             CueKind::Image {

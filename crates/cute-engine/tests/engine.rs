@@ -165,6 +165,68 @@ fn close(a: f64, b: f64) -> bool {
     (a - b).abs() < 1e-6
 }
 
+const EDITED: &str = "cute: 1\ncue_lists: [{id: main, cues: [
+   {type: audio, id: p, file: b.wav, level: LEVEL},
+   {type: fade, id: r, target: p, rate: 2, duration: DURATION, curve: linear}]}]";
+
+fn edited(level: &str, duration: &str) -> cute_engine::Show {
+    load_str(&EDITED.replace("LEVEL", level).replace("DURATION", duration)).unwrap()
+}
+
+#[test]
+fn an_edited_show_plays_from_each_cue_s_next_start() {
+    let mut e = engine(&EDITED.replace("LEVEL", "0").replace("DURATION", "2"), 10.0);
+    e.start("p").unwrap();
+    e.advance(4.0).unwrap();
+    e.start("r").unwrap();
+    e.advance(4.5).unwrap();
+    // Mid-fade: a quieter p, and a much longer fade.
+    e.update_show(edited("-6", "20")).unwrap();
+    e.advance(5.0).unwrap();
+    assert!(
+        close(e.values("p").unwrap().level, 0.0),
+        "p plays on as it started"
+    );
+    e.run_until_idle(3600.0).unwrap();
+    let end = |e: &Engine, cue: &str| {
+        e.events
+            .iter()
+            .find(|ev| ev.kind == EventKind::End && ev.cue.as_deref() == Some(cue))
+            .unwrap()
+            .at
+    };
+    // As if never edited: rate 1 -> 2 over 4..6 plays 3 s; 3 left at 2x.
+    assert!(close(end(&e, "r"), 6.0));
+    assert!(close(end(&e, "p"), 7.5));
+    // Started again: the edit applies.
+    e.advance(8.0).unwrap();
+    e.start("p").unwrap();
+    e.advance(8.1).unwrap();
+    assert!(close(e.values("p").unwrap().level, -6.0));
+    assert_eq!(e.show.find("p").unwrap().playback().unwrap().level, -6.0);
+}
+
+#[test]
+fn an_edit_that_moves_cues_or_changes_files_is_refused() {
+    let mut e = engine(&EDITED.replace("LEVEL", "0").replace("DURATION", "2"), 10.0);
+    let fewer =
+        load_str("cute: 1\ncue_lists: [{id: main, cues: [{type: audio, id: p, file: b.wav}]}]")
+            .unwrap();
+    let err = e.update_show(fewer).unwrap_err();
+    assert!(err.0.contains("added, removed or moved"), "{err}");
+    let other = load_str(
+        &EDITED
+            .replace("LEVEL", "0")
+            .replace("DURATION", "2")
+            .replace("b.wav", "c.wav"),
+    )
+    .unwrap();
+    let err = e.update_show(other).unwrap_err();
+    assert!(err.0.contains("its file changed"), "{err}");
+    // Neither was taken.
+    assert_eq!(e.show.walk().len(), 2);
+}
+
 #[test]
 fn a_fade_moves_a_picture() {
     let mut e = engine(
