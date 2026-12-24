@@ -15,7 +15,7 @@ use crate::output::{self, DeviceInfo, Output};
 use crate::player::{AudioOutput, Routing, SlotRoute, slots};
 use crate::sync::{ClockSync, Steer};
 use cute_engine::show::Show;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 /// Where the show's audio devices (slots) play on this computer.
@@ -23,24 +23,42 @@ use std::sync::Arc;
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
 pub struct Patch {
     /// The main interface's name; None: the system default.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
     pub device: Option<String>,
     /// Slot id ("" for a show without audio devices) -> how it plays. Slots
     /// not here keep the default: the first plays on the main interface
     /// where the show puts it, others don't.
     #[cfg_attr(feature = "serde", serde(default))]
-    pub slots: HashMap<String, SlotPatch>,
+    pub slots: BTreeMap<String, SlotPatch>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
 pub struct SlotPatch {
+    /// Whether it plays (in a patch file, left out: it does).
+    #[cfg_attr(feature = "serde", serde(default = "plays"))]
     pub play: bool,
     /// The interface channel the slot's lowest routed channel lands on;
     /// None: where the show puts it.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
     pub first_channel: Option<u32>,
     /// Another interface to play on; None: the main one.
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
     pub device: Option<String>,
+}
+
+#[cfg(feature = "serde")]
+fn plays() -> bool {
+    true
 }
 
 /// Where a show's patch came from.
@@ -84,7 +102,7 @@ pub fn auto_patch(
     fallback: Option<String>,
 ) -> (Patch, PatchHow) {
     let mut main: Option<String> = None;
-    let mut slots = HashMap::new();
+    let mut slots = BTreeMap::new();
     for d in &show.audio.devices {
         let found = find_device(connected, &d.name);
         if main.is_none() {
@@ -110,7 +128,7 @@ pub fn auto_patch(
         None => (
             Patch {
                 device: fallback,
-                slots: HashMap::new(),
+                slots: BTreeMap::new(),
             },
             PatchHow::Default,
         ),
@@ -175,6 +193,96 @@ impl Interfaces {
     }
 }
 
+/// The interfaces a patch plays on, by name, and how each slot plays: what
+/// [`open`] opens, and what a render renders.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Plan {
+    /// The interfaces beyond the main one, in the order the show's devices
+    /// first ask for them. A slot's [`SlotRoute::interface`] is 0 for the
+    /// main one, else 1 + its place here.
+    pub others: Vec<String>,
+    /// How each slot the patch names plays.
+    pub routes: HashMap<String, SlotRoute>,
+    /// Slots asked to play on interfaces that aren't connected (silent).
+    pub warnings: Vec<String>,
+}
+
+/// Which interface each playing slot of `patch` asks for, given that the
+/// main interface is `main` (its name as connected). A slot whose interface
+/// isn't in `connected` is silent, with a warning.
+pub fn plan(show: &Show, patch: &Patch, connected: &[DeviceInfo], main: &str) -> Plan {
+    let mut others: Vec<String> = Vec::new();
+    let mut routes: HashMap<String, SlotRoute> = HashMap::new();
+    let mut warnings = Vec::new();
+    for slot in slots(show) {
+        let Some(s) = patch.slots.get(&slot.id) else {
+            continue;
+        };
+        let interface = match &s.device {
+            None => Some(0),
+            Some(_) if !s.play => Some(0),
+            Some(wanted) => match find_device(connected, wanted) {
+                Some(name) if name == main => Some(0),
+                Some(name) => Some(match others.iter().position(|o| *o == name) {
+                    Some(i) => i + 1,
+                    None => {
+                        others.push(name);
+                        others.len()
+                    }
+                }),
+                None => {
+                    let label = if slot.id.is_empty() {
+                        "The show's outputs".to_string()
+                    } else {
+                        format!("Device {:?}", slot.id)
+                    };
+                    warnings.push(format!(
+                        "{label} plays on {wanted:?}, which isn't connected: it won't be heard"
+                    ));
+                    None
+                }
+            },
+        };
+        routes.insert(
+            slot.id.clone(),
+            SlotRoute {
+                play: s.play && interface.is_some(),
+                first_channel: s.first_channel,
+                interface: interface.unwrap_or(0),
+            },
+        );
+    }
+    Plan {
+        others,
+        routes,
+        warnings,
+    }
+}
+
+/// Each interface's routing (the main one first) for `channels` (each
+/// interface's channel count, the main one first), with what won't play as
+/// written. `names` label the warnings when there are several interfaces.
+pub fn routings(
+    show: &Show,
+    routes: &HashMap<String, SlotRoute>,
+    channels: &[usize],
+    names: &[&str],
+) -> (Vec<Routing>, Vec<String>) {
+    let mut warnings = Vec::new();
+    let mut all = Vec::new();
+    for (i, &n) in channels.iter().enumerate() {
+        let (routing, w) = Routing::patched_on(show, n, routes, i);
+        if channels.len() > 1 {
+            let name = names.get(i).copied().unwrap_or("?");
+            warnings.extend(w.into_iter().map(|w| format!("{name}: {w}")));
+        } else {
+            warnings.extend(w);
+        }
+        all.push(routing);
+    }
+    (all, warnings)
+}
+
 /// Open the interfaces `patch` needs for `show`: the main one (the default
 /// device, with a warning, if it can't be opened), then each other one a
 /// playing slot asks for. A slot whose interface isn't connected or won't
@@ -194,75 +302,46 @@ pub fn open(show: &Show, patch: &Patch, connected: &[DeviceInfo]) -> Result<Inte
         }
         Err(e) => return Err(e),
     };
+    let Plan {
+        others: wanted,
+        mut routes,
+        warnings: plan_warnings,
+    } = plan(show, patch, connected, &main.name);
+    warnings.extend(plan_warnings);
+    // Open each other interface; slots on one that won't open are silent.
     let mut others: Vec<(Output, MixerQueues)> = Vec::new();
-    let mut failed: Vec<String> = Vec::new();
-    let mut routes: HashMap<String, SlotRoute> = HashMap::new();
-    for slot in slots(show) {
-        let Some(s) = patch.slots.get(&slot.id) else {
-            continue;
-        };
-        let label = if slot.id.is_empty() {
-            "The show's outputs".to_string()
-        } else {
-            format!("Device {:?}", slot.id)
-        };
-        let interface = match &s.device {
-            None => Some(0),
-            Some(_) if !s.play => Some(0),
-            Some(wanted) => match find_device(connected, wanted) {
-                Some(name) if name == main.name => Some(0),
-                Some(name) => {
-                    if let Some(i) = others.iter().position(|(o, _)| o.name == name) {
-                        Some(i + 1)
-                    } else if failed.contains(&name) {
-                        None
-                    } else {
-                        match open_output(Some(&name)) {
-                            Ok(opened) => {
-                                others.push(opened);
-                                Some(others.len())
-                            }
-                            Err(e) => {
-                                warnings.push(format!("Couldn't play on {name:?}: {e}"));
-                                failed.push(name);
-                                None
-                            }
-                        }
-                    }
-                }
-                None => {
-                    warnings.push(format!(
-                        "{label} plays on {wanted:?}, which isn't connected: it won't be heard"
-                    ));
-                    None
-                }
-            },
-        };
-        routes.insert(
-            slot.id.clone(),
-            SlotRoute {
-                play: s.play && interface.is_some(),
-                first_channel: s.first_channel,
-                interface: interface.unwrap_or(0),
-            },
-        );
-    }
-    let several = !others.is_empty();
-    let on = |name: &str, list: Vec<String>| -> Vec<String> {
-        if several {
-            list.into_iter().map(|w| format!("{name}: {w}")).collect()
-        } else {
-            list
+    let mut opened_as: Vec<Option<usize>> = vec![Some(0)];
+    for name in &wanted {
+        match open_output(Some(name)) {
+            Ok(opened) => {
+                others.push(opened);
+                opened_as.push(Some(others.len()));
+            }
+            Err(e) => {
+                warnings.push(format!("Couldn't play on {name:?}: {e}"));
+                opened_as.push(None);
+            }
         }
-    };
-    let (routing, route_warnings) = Routing::patched_on(show, main.channels, &routes, 0);
-    warnings.extend(on(&main.name, route_warnings));
-    let mut lanes = Vec::new();
-    for (i, (o, _)) in others.iter().enumerate() {
-        let (r, w) = Routing::patched_on(show, o.channels, &routes, i + 1);
-        warnings.extend(on(&o.name, w));
-        lanes.push(r);
     }
+    for route in routes.values_mut() {
+        match opened_as.get(route.interface).copied().flatten() {
+            Some(i) => route.interface = i,
+            None => {
+                route.play = false;
+                route.interface = 0;
+            }
+        }
+    }
+    let channels: Vec<usize> = std::iter::once(main.channels)
+        .chain(others.iter().map(|(o, _)| o.channels))
+        .collect();
+    let names: Vec<&str> = std::iter::once(main.name.as_str())
+        .chain(others.iter().map(|(o, _)| o.name.as_str()))
+        .collect();
+    let (mut all, route_warnings) = routings(show, &routes, &channels, &names);
+    warnings.extend(route_warnings);
+    let lanes = all.split_off(1);
+    let routing = all.pop().expect("the main interface's routing");
     Ok(Interfaces {
         main,
         queues,
@@ -343,9 +422,48 @@ cue_lists: [{id: main, cues: []}]",
         );
         assert_eq!(patch.slots["c"].device.as_deref(), Some("MOTU M4"));
 
+        // b plays on the main interface, c on MOTU (interface 1), a nowhere.
+        let plan = plan(&show, &patch, &here, "Focusrite USB");
+        assert_eq!(plan.others, ["MOTU M4"]);
+        assert_eq!(
+            (plan.routes["b"].play, plan.routes["b"].interface),
+            (true, 0)
+        );
+        assert_eq!(
+            (plan.routes["c"].play, plan.routes["c"].interface),
+            (true, 1)
+        );
+        assert!(!plan.routes["a"].play);
+        assert!(plan.warnings.is_empty());
+
         let (patch, how) = auto_patch(&show, &[], Some("Fallback".into()));
         assert_eq!(how, PatchHow::Default);
         assert_eq!(patch.device.as_deref(), Some("Fallback"));
         assert!(patch.slots.is_empty());
+    }
+
+    #[test]
+    fn a_slot_on_an_interface_not_here_is_silent() {
+        let show = cute_engine::load_str(
+            "cute: 1
+audio:
+  outputs: [{id: mains, channels: [L, R]}]
+  devices: [{id: a, routes: {mains: [1, 2]}}]
+cue_lists: [{id: main, cues: []}]",
+        )
+        .unwrap();
+        let mut patch = Patch::default();
+        patch.slots.insert(
+            "a".into(),
+            SlotPatch {
+                play: true,
+                first_channel: None,
+                device: Some("Gone".into()),
+            },
+        );
+        let plan = plan(&show, &patch, &[device("Speakers")], "Speakers");
+        assert!(!plan.routes["a"].play);
+        assert!(plan.others.is_empty());
+        assert!(plan.warnings[0].contains("\"Gone\", which isn't connected"));
     }
 }

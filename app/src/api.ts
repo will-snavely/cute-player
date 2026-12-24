@@ -180,6 +180,26 @@ export interface DisplayPatchView {
   displays: DisplaySlotView[];
 }
 
+/** A patch file (show.patch.yaml): where a show's sound and pictures go. */
+export interface PatchFileView {
+  path: string;
+  /** The show it was made for (its title; "" if it doesn't say). */
+  show: string;
+  /** null: it doesn't say where the sound plays. */
+  audio: Patch | null;
+  /** null: it doesn't say where the pictures show. */
+  displays: DisplayPatch | null;
+}
+
+/** A patch as a file may write it (fields left out), as the app uses it. */
+function filledIn(patch: Patch): Patch {
+  const slots: Record<string, SlotPatch> = {};
+  for (const [id, s] of Object.entries(patch.slots ?? {})) {
+    slots[id] = { play: s.play ?? true, first_channel: s.first_channel ?? null, device: s.device ?? null };
+  }
+  return { device: patch.device ?? null, slots };
+}
+
 /** Why a show didn't open (open_show's error). */
 export type OpenError =
   | { kind: "missing_media"; message: string; missing: string[]; folder: string | null }
@@ -220,6 +240,17 @@ export const player = {
   identifyMonitors: () => invoke<void>("identify_monitors"),
   /** Reopen closed video display windows; returns warnings. */
   showDisplays: () => invoke<string[]>("show_displays"),
+  readPatchFile: async (path: string) => {
+    const file = await invoke<PatchFileView>("read_patch_file", { path });
+    return { ...file, audio: file.audio && filledIn(file.audio) };
+  },
+  /** The patch file beside a show (show.patch.yaml), if there is one. */
+  patchBeside: (show: string) => invoke<string | null>("patch_beside", { show }),
+  /** Where to suggest saving a show's patch: beside it, named like it. */
+  patchFileFor: (show: string) => invoke<string>("patch_file_for", { show }),
+  /** Save the open show's patch: `audio`, and where its displays show now. */
+  savePatchFile: (path: string, title: string, audio: Patch) =>
+    invoke<void>("save_patch_file", { path, title, audio }),
 };
 
 export function onStatus(f: (s: Status) => void): Promise<UnlistenFn> {

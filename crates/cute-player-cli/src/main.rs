@@ -2,7 +2,7 @@
 //!
 //!     cute-player check show.yaml        load a show and report what it needs
 //!     cute-player run show.yaml          play it live: Enter = GO
-//!     cute-player render show.yaml out.wav --do "0 go main" ...
+//!     cute-player render show.yaml out.wav --do "0 go main" ...  (as patched)
 //!     cute-player devices                list sound outputs
 //!     cute-player conformance <folder>   run cute's conformance cases
 
@@ -15,16 +15,21 @@ use std::path::Path;
 use std::process::ExitCode;
 
 const USAGE: &str = "usage:
-  cute-player check <show.yaml> [PATCH]
+  cute-player check <show.yaml> [PATCH] [--save-patch FILE]
                                        load a show and report what it needs,
                                        and where its sound will play
   cute-player run <show.yaml> [PATCH] [--lookahead SECONDS]
                                        play it live (Enter = GO; type 'help')
-  cute-player render <show.yaml> <out.wav> [--do \"TIME ACTION [ID]\"]...
+  cute-player render <show.yaml> <out.wav> [PATCH] [--do \"TIME ACTION [ID]\"]...
                     [--rate HZ] [--channels N] [--length SECONDS]
-                                       play it into a WAV file; ACTION is go,
-                                       start, stop, pause, resume or stop_all
-                                       (default: one GO at 0 on the first list)
+                                       play it into WAV files, one for each
+                                       interface the patch plays on (out.wav
+                                       for the main one, out-NAME.wav for
+                                       others; interfaces needn't be connected).
+                                       ACTION is go, start, stop, pause, resume
+                                       or stop_all (default: one GO at 0 on the
+                                       first list). --channels: the main
+                                       interface's (default: its own, or 2)
   cute-player devices                  list sound outputs
   cute-player conformance <folder>     run cute's conformance cases
 
@@ -104,8 +109,13 @@ fn check(path: &Path, options: &[&str]) -> ExitCode {
     // Where the sound goes on this computer (§8: every device the show routes to).
     let patched = live::options(options).and_then(|opts| {
         let connected = cute_audio::output::devices().unwrap_or_default();
-        let (patch, how) = patching::from_options(&show, &opts, &connected)?;
-        Ok(patching::describe(&show, &patch, how, &connected))
+        let chosen = patching::from_options(&show, path, &opts, &connected, false)?;
+        let mut lines = patching::describe(&show, &chosen, &connected);
+        if let Some(file) = opts.get("save-patch").and_then(|v| v.last()) {
+            patching::save(&show, &chosen, Path::new(file))?;
+            lines.push(format!("Saved the patch to {file}."));
+        }
+        Ok(lines)
     });
     match patched {
         Ok(lines) => {

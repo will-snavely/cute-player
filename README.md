@@ -25,7 +25,7 @@ Lighting runs on time but isn't output yet.
 | Path | What |
 |---|---|
 | `crates/cute-engine` | Show loader and cue engine. No audio, no UI: it decides what happens when, and how loud. Also the `Runner`, which hands the engine's events to outputs. |
-| `crates/cute-audio` | Decoding (symphonia), the real-time mixer, device output (cpal), and `AudioOutput`, which plays audio cues (and videos' sound). Also the device patch and keeping several interfaces in time (`patch`, shared by the app and the command line), finding and loading a show's media, and reading video lengths. |
+| `crates/cute-audio` | Decoding (symphonia), the real-time mixer, device output (cpal), and `AudioOutput`, which plays audio cues (and videos' sound). Also the device patch and keeping several interfaces in time (`patch`, shared by the app and the command line), patch files (`patch_file`), finding and loading a show's media, and reading video lengths. |
 | `crates/cute-video` | `VideoOutput`, which plays video and image cues by telling a renderer what to show and when. |
 | `crates/cute-player-cli` | The `cute-player` command. |
 | `app/` | The desktop app (Tauri 2): a React page in `app/src`, its native side in `app/src-tauri`. |
@@ -132,7 +132,7 @@ Open a show (or drop it on the window), and run it:
 
 - **Space** GO · **Esc** stop all (twice: at once) · **↑ ↓** move standby ·
   click a cue to stand it by · **Ctrl+O** open.
-- The menus: **Show** (open, recent shows, reload, close), **Media** (the
+- The menus: **Show** (open, recent shows, reload, close, patch files), **Media** (the
   media folder), **Audio** (the device patch and interface) and **Video** (the
   display patch, identifying monitors, display windows). Space and Esc keep
   working while a menu is open.
@@ -172,6 +172,17 @@ Open a show (or drop it on the window), and run it:
   device plays on the interface chosen in **Audio** (System default follows
   the system's choice). If the show names a device that isn't connected, the
   patch dialog opens. The patch is remembered for each show.
+- **Patch files:** **Show → Save patch…** saves where the show's sound and
+  pictures go (the device patch, and each display's monitor, window or off)
+  as a small YAML file, to take to another computer or keep for show day;
+  **Show → Load patch…** plays and shows the open show by one (and remembers
+  it for the show, like a patch chosen in the dialogs). Interfaces and
+  monitors in it are found by name (a part will do), monitors first by
+  where they are and their size. Saved beside the show and named like it
+  (`hamlet.patch.yaml` for `hamlet.yaml`, which Save suggests), it's used
+  whenever the show is opened on a computer where nothing was chosen for
+  it, here or by the command line. A file made for another show says so,
+  and devices or displays the show hasn't got are left out.
 - **Media folder:** if a show's media files aren't beside it, the app asks for
   the folder that holds them (or use **Media → Choose media folder…**). The
   folder stands for the show's `media_dir`, as in cute's editor: a cue's
@@ -191,7 +202,7 @@ Needs Rust (via [rustup](https://rustup.rs)).
 cargo test                     # unit tests, sample-exact render tests, every conformance case
 cargo run -p cute-player-cli -- check show.yaml     # media present? where does it play? anything not played yet?
 cargo run -p cute-player-cli -- run show.yaml       # play live: Enter = GO, 'help' for more
-cargo run -p cute-player-cli -- render show.yaml out.wav --do "0 go main" --do "12.5 stop_all"
+cargo run -p cute-player-cli -- render show.yaml out.wav --do "0 go main" --do "12.5 stop_all"   # as patched
 cargo run -p cute-player-cli -- devices
 ```
 
@@ -199,20 +210,32 @@ Fetch media with cute first (`cute media fetch show.yaml`), or point at the
 folder holding it: `check`, `run` and `render` take `--media FOLDER`, which
 finds files the same way as the app's media folder (above).
 
-`check` and `run` patch the show's audio devices as the app does: each plays
-on the connected interface of the same name (a part of the name will do),
-the first found being the main interface, and `check` says where each will
-play and what won't be heard. To change that:
+`check`, `run` and `render` patch the show's audio devices as the app does:
+by the patch file beside the show (`show.patch.yaml`) if there is one, else
+each plays on the connected interface of the same name (a part of the name
+will do), the first found being the main interface. `check` says where each
+will play and what won't be heard. To change that:
 
 ```sh
+cute-player run show.yaml --patch-file venue.patch.yaml   # a patch file (saved by the app, or below)
 cute-player run show.yaml --device "Speakers"             # the main interface
 cute-player run show.yaml --patch desk=Focusrite@3        # desk's lowest channel on Focusrite's 3
 cute-player run show.yaml --patch desk=@1 --patch lobby=off   # desk on the main interface from 1; lobby silent
 cute-player run plain.yaml --patch @3                     # a show with no devices, from channel 3
+cute-player check show.yaml --patch lobby=USB --save-patch show.patch.yaml   # save it for next time
 ```
+
+`--device` and `--patch` change what the patch file says; `--save-patch`
+keeps the file's displays as they were.
 
 Devices on other interfaces play there at the same time, kept in time with
 the main one; `status` (while running) shows how far apart they are.
+
+`render` writes what each interface would play: `out.wav` for the main one
+and `out-NAME.wav` for each other, all in step. Interfaces the patch names
+needn't be connected (each gets as many channels as the show sends it), so
+a show can be rendered for the venue's patch anywhere; `--channels` sets
+the main interface's (by default its own, or 2).
 
 The desktop app also needs Node.js:
 

@@ -3,7 +3,7 @@
 use crate::patching;
 use cute_audio::output::{self, Output};
 use cute_audio::patch::{self, Follower};
-use cute_audio::render::{Action, render as render_show};
+use cute_audio::render::{Action, Interface, render_patched};
 use cute_audio::{LoadedMedia, MediaFiles, engine_for, load_media, show_time, write_wav};
 use cute_engine::Runner;
 use cute_engine::show::Show;
@@ -121,6 +121,30 @@ pub fn devices() -> ExitCode {
     }
 }
 
+/// Another interface's WAV beside `out`: `out-NAME.wav` (characters files
+/// can't have become `_`).
+fn named_after(out: &Path, name: &str) -> PathBuf {
+    let stem = out
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "out".into());
+    let ext = out
+        .extension()
+        .map(|e| e.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "wav".into());
+    let safe: String = name
+        .chars()
+        .map(|c| {
+            if c.is_control() || "<>:\"/\\|?*".contains(c) {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    out.with_file_name(format!("{stem}-{}.{ext}", safe.trim()))
+}
+
 pub fn render(path: &Path, out: &Path, args: &[&str]) -> ExitCode {
     let result = (|| -> Result<(), String> {
         let opts = options(args)?;
@@ -154,11 +178,50 @@ pub fn render(path: &Path, out: &Path, args: &[&str]) -> ExitCode {
             script.push((0.0, Action::Go(list.id.clone())));
         }
         let rate = number(&opts, "rate")?.unwrap_or(48000.0) as u32;
-        let channels = number(&opts, "channels")?.unwrap_or(2.0) as usize;
+        let channels = number(&opts, "channels")?
+            .map(|c| {
+                (c >= 1.0 && c <= f64::from(u16::MAX) && c.fract() == 0.0)
+                    .then_some(c as u16)
+                    .ok_or_else(|| format!("--channels: {c} isn't a channel count"))
+            })
+            .transpose()?;
         let length = number(&opts, "length")?;
+
+        // The patch, as `run` would play it here; interfaces it names that
+        // aren't connected are rendered too.
+        let real = output::devices().unwrap_or_default();
+        let chosen = patching::from_options(&show, path, &opts, &real, true)?;
+        let (here, main) = patching::offline(&show, &chosen.patch, &real, channels);
+        for line in patching::describe(&show, &chosen, &here) {
+            println!("{line}");
+        }
+        let plan = patch::plan(&show, &chosen.patch, &here, &main);
+        for w in &plan.warnings {
+            println!("  warning: {w}");
+        }
+        let interface = |name: &str| Interface {
+            name: name.to_string(),
+            channels: here
+                .iter()
+                .find(|d| d.name == name)
+                .map_or(2, |d| usize::from(d.channels)),
+        };
+        let interfaces: Vec<Interface> = std::iter::once(main.as_str())
+            .chain(plan.others.iter().map(String::as_str))
+            .map(interface)
+            .collect();
+
         let shown = show.clone();
-        let rendered =
-            render_show(show, media, &script, rate, channels, length).map_err(|e| e.to_string())?;
+        let rendered = render_patched(
+            show,
+            media,
+            &script,
+            rate,
+            &interfaces,
+            &plan.routes,
+            length,
+        )
+        .map_err(|e| e.to_string())?;
         for w in &rendered.warnings {
             println!("  warning: {w}");
         }
@@ -167,9 +230,33 @@ pub fn render(path: &Path, out: &Path, args: &[&str]) -> ExitCode {
                 println!("{line}");
             }
         }
-        write_wav(out, rate, channels as u16, &rendered.samples)?;
-        let seconds = rendered.samples.len() as f64 / channels as f64 / f64::from(rate);
-        println!("Wrote {seconds:.2} s to {}.", out.display());
+        let several = !rendered.others.is_empty();
+        let mut files = vec![(
+            out.to_path_buf(),
+            main.as_str(),
+            rendered.channels,
+            &rendered.samples,
+        )];
+        for other in &rendered.others {
+            files.push((
+                named_after(out, &other.name),
+                other.name.as_str(),
+                other.channels,
+                &other.samples,
+            ));
+        }
+        for (file, name, channels, samples) in files {
+            write_wav(&file, rate, channels as u16, samples)?;
+            let seconds = samples.len() as f64 / channels as f64 / f64::from(rate);
+            if several {
+                println!(
+                    "Wrote {seconds:.2} s to {} ({name}, {channels} ch).",
+                    file.display()
+                );
+            } else {
+                println!("Wrote {seconds:.2} s to {}.", file.display());
+            }
+        }
         Ok(())
     })();
     match result {
@@ -232,11 +319,11 @@ pub fn run(path: &Path, args: &[&str]) -> ExitCode {
             .map(|l| l.id.clone())
             .ok_or("the show has no cue lists")?;
         let connected = output::devices().unwrap_or_default();
-        let (patch, how) = patching::from_options(&show, &opts, &connected)?;
-        for line in patching::describe(&show, &patch, how, &connected) {
+        let chosen = patching::from_options(&show, path, &opts, &connected, false)?;
+        for line in patching::describe(&show, &chosen, &connected) {
             println!("{line}");
         }
-        let interfaces = patch::open(&show, &patch, &connected)
+        let interfaces = patch::open(&show, &chosen.patch, &connected)
             .map_err(|e| format!("{e} (see `cute-player devices`)"))?;
         for w in &interfaces.warnings {
             println!("  warning: {w}");

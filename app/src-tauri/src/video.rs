@@ -9,7 +9,7 @@
 
 use cute_video::{Batch, DisplayView, Message, Replay};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -251,6 +251,31 @@ pub fn patch_view(app: &AppHandle, setup: Option<&Message>) -> DisplayPatchView 
         monitors,
         displays: slots,
     }
+}
+
+/// Where each display shows now, to save in a patch file: the monitor it's
+/// on (or the saved one it should be on, if that isn't connected), a
+/// window, or off. None for a show with no displays.
+pub fn placements_now(view: &DisplayPatchView) -> Option<BTreeMap<String, Placement>> {
+    if view.displays.is_empty() {
+        return None;
+    }
+    Some(
+        view.displays
+            .iter()
+            .map(|d| {
+                let placement = match (&d.missing, d.show, d.monitor) {
+                    (Some(m), _, _) => Placement::Monitor { monitor: m.clone() },
+                    (None, "monitor", Some(i)) if i < view.monitors.len() => Placement::Monitor {
+                        monitor: view.monitors[i].at.clone(),
+                    },
+                    (None, "off", _) => Placement::Off,
+                    _ => Placement::Window,
+                };
+                (d.id.clone(), placement)
+            })
+            .collect(),
+    )
 }
 
 static IDENTIFY: AtomicU64 = AtomicU64::new(0);

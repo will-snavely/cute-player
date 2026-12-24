@@ -1,5 +1,5 @@
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   errorText,
@@ -13,6 +13,7 @@ import {
   type DisplayPatchView,
   type OpenError,
   type Patch,
+  type PatchFileView,
   type Run,
   type ShowView,
   type Status,
@@ -56,6 +57,17 @@ function savedPatches(): Record<string, Patch> {
 function savePatch(show: string, patch: Patch) {
   localStorage.setItem(PATCHES_KEY, JSON.stringify({ ...savedPatches(), [show]: patch }));
 }
+/** The open show's device patch, as a patch to save or change. */
+function patchOf(show: ShowView): Patch {
+  return {
+    device: show.patch.device,
+    slots: Object.fromEntries(
+      show.patch.slots.map((s) => [s.id, { play: s.play, first_channel: s.first_channel, device: s.device }]),
+    ),
+  };
+}
+
+const PATCH_FILTERS = [{ name: "cute-player patch", extensions: ["yaml", "yml"] }];
 const RECENT_MAX = 6;
 
 /** Shows opened lately, newest first. */
@@ -146,6 +158,8 @@ export default function App() {
   const deviceRef = useRef(device);
   deviceRef.current = device;
   const [switching, setSwitching] = useState(false);
+  /** The patch file beside the show that its device patch came from, if it did. */
+  const [patchFile, setPatchFile] = useState<string | null>(null);
   const [recent, setRecent] = useState<string[]>(recentShows);
   const noticeId = useRef(0);
   const showRef = useRef<ShowView | null>(null);
@@ -189,8 +203,30 @@ export default function App() {
       setMissing(null);
       try {
         let view: ShowView;
-        const patch = savedPatches()[path] ?? null;
-        const displayPatch = savedDisplayPatches()[path] ?? null;
+        let patch = savedPatches()[path] ?? null;
+        let displayPatch = savedDisplayPatches()[path] ?? null;
+        // Nothing chosen on this computer: a patch file beside the show, named like it.
+        let besideFile: string | null = null;
+        let audioFromFile = false;
+        if (!patch || !displayPatch) {
+          try {
+            const beside = await player.patchBeside(path);
+            if (beside) {
+              const file = await player.readPatchFile(beside);
+              if (!patch && file.audio) {
+                patch = file.audio;
+                audioFromFile = true;
+                besideFile = beside;
+              }
+              if (!displayPatch && file.displays) {
+                displayPatch = file.displays;
+                besideFile = beside;
+              }
+            }
+          } catch (e) {
+            notify(`The patch file beside the show wasn't used: ${errorText(e)}`);
+          }
+        }
         try {
           view = await player.open(path, media, patch, deviceRef.current, displayPatch);
         } catch (e) {
@@ -202,6 +238,8 @@ export default function App() {
         }
         rememberMediaFolder(path, view.media_folder);
         setRecent(rememberRecent(path));
+        setPatchFile(audioFromFile ? besideFile : null);
+        if (besideFile) notify(`Using the patch in ${baseName(besideFile)}.`);
         setShow(view);
         setListId(view.lists[0]?.id ?? null);
         setStatus(null);
@@ -251,19 +289,22 @@ export default function App() {
   }, [notify]);
   useEffect(refreshDevices, [refreshDevices]);
 
-  /** Play the open show with `patch`, and save it for the show on this computer. */
+  /** Play the open show with `patch`, and save it for the show on this computer. Whether it worked. */
   const applyPatch = useCallback(
-    async (patch: Patch) => {
+    async (patch: Patch): Promise<boolean> => {
       const current = showRef.current;
-      if (!current) return;
+      if (!current) return false;
       setSwitching(true);
       try {
         const view = await player.setPatch(patch);
         savePatch(current.path, patch);
+        setPatchFile(null);
         setShow(view);
         setShowWarnings(true);
+        return true;
       } catch (e) {
         notify(errorText(e));
+        return false;
       } finally {
         setSwitching(false);
       }
@@ -279,10 +320,7 @@ export default function App() {
       else localStorage.removeItem(DEVICE_KEY);
       const current = showRef.current;
       if (!current) return;
-      const slots = Object.fromEntries(
-        current.patch.slots.map((s) => [s.id, { play: s.play, first_channel: s.first_channel, device: s.device }]),
-      );
-      await applyPatch({ device: name, slots });
+      await applyPatch({ ...patchOf(current), device: name });
     },
     [applyPatch],
   );
@@ -351,6 +389,74 @@ export default function App() {
     },
     [notify, replaceDisplayWarnings],
   );
+
+  /** Save where the open show's sound and pictures go, to use on another computer (or later). */
+  const savePatchFile = useCallback(async () => {
+    const current = showRef.current;
+    if (!current) return;
+    try {
+      const path = await saveDialog({
+        title: "Save the patch",
+        defaultPath: await player.patchFileFor(current.path),
+        filters: PATCH_FILTERS,
+      });
+      if (typeof path !== "string") return;
+      await player.savePatchFile(path, current.title, patchOf(current));
+      notify(`Saved the patch to ${baseName(path)}.`);
+    } catch (e) {
+      notify(errorText(e));
+    }
+  }, [notify]);
+
+  /** Play and show the open show by a patch file, and keep it for the show on this computer. */
+  const loadPatchFile = useCallback(async () => {
+    const current = showRef.current;
+    if (!current) return;
+    let file: PatchFileView;
+    try {
+      const path = await openDialog({
+        title: "Load a patch",
+        multiple: false,
+        directory: false,
+        defaultPath: folderOf(current.path),
+        filters: PATCH_FILTERS,
+      });
+      if (typeof path !== "string") return;
+      file = await player.readPatchFile(path);
+    } catch (e) {
+      notify(errorText(e));
+      return;
+    }
+    const name = baseName(file.path);
+    if (!file.audio && !file.displays) {
+      notify(`${name} doesn't say where anything goes.`);
+      return;
+    }
+    const notes: string[] = [];
+    if (file.show && current.title && file.show !== current.title) notes.push(`it was made for “${file.show}”`);
+    if (file.audio) {
+      const ids = new Set(current.patch.slots.map((s) => s.id));
+      const unknown = Object.keys(file.audio.slots).filter((id) => !ids.has(id));
+      if (unknown.length > 0) notes.push(`this show has no audio device ${unknown.map((id) => `“${id}”`).join(", ")}`);
+      if (!(await applyPatch(file.audio))) return;
+    }
+    if (file.displays && current.displays > 0) {
+      try {
+        const view = await player.displayPatch();
+        const ids = new Set(view.displays.map((d) => d.id));
+        const unknown = Object.keys(file.displays.displays).filter((id) => !ids.has(id));
+        if (unknown.length > 0) notes.push(`this show has no display ${unknown.map((id) => `“${id}”`).join(", ")}`);
+      } catch {
+        // Only for the note: placing the displays says what's wrong.
+      }
+      await applyDisplayPatch(file.displays);
+    }
+    notify(
+      notes.length > 0
+        ? `Loaded the patch from ${name} (${notes.join("; ")}: those parts were left out).`
+        : `Loaded the patch from ${name}.`,
+    );
+  }, [notify, applyPatch, applyDisplayPatch]);
 
   const identifyMonitors = useCallback(() => {
     void player.identifyMonitors().catch((e) => notify(errorText(e)));
@@ -484,6 +590,25 @@ export default function App() {
             >
               Close show
             </MenuItem>
+            <MenuSeparator />
+            <MenuItem
+              onSelect={() => void loadPatchFile()}
+              disabled={!show || anythingRunning || switching || opening !== null}
+              title={
+                anythingRunning
+                  ? "Stop the show first"
+                  : "Play and show it by a patch file (saved here, or on another computer)"
+              }
+            >
+              Load patch…
+            </MenuItem>
+            <MenuItem
+              onSelect={() => void savePatchFile()}
+              disabled={!show}
+              title="Save where its sound and pictures go, to take to another computer"
+            >
+              Save patch…
+            </MenuItem>
           </Menu>
 
           <Menu name="Media">
@@ -558,7 +683,9 @@ export default function App() {
                       .slice(1)
                       .map((i) => `${i.name} (${i.channels} ch · ${i.rate} Hz)`)
                       .join(", ")}`}
-                  {show.patch.how === "saved"
+                  {show.patch.how === "saved" && patchFile
+                    ? ` · patch from ${baseName(patchFile)}`
+                    : show.patch.how === "saved"
                     ? " · patch saved for this show"
                     : show.patch.how === "matched"
                       ? " · matched by the show's device name"

@@ -14,10 +14,11 @@ rtrb = "0.3"
 symphonia = { version = "0.5", features = ["all"] }
 hound = "3.5"
 serde = { version = "1", features = ["derive"], optional = true }
+serde_yaml_ng = { workspace = true, optional = true }
 
 [features]
-# Patch types (de)serialize: the desktop app saves them.
-serde = ["dep:serde"]
+# Patch types (de)serialize, and patch files (`patch_file`) read and write.
+serde = ["dep:serde", "dep:serde_yaml_ng"]
 
 [lints]
 workspace = true

@@ -8,8 +8,10 @@ mod control;
 mod video;
 
 use control::{Command, OpenError, Patch, PatchHow, ShowView};
+use cute_audio::patch_file::{self, PatchFile};
 use serde::Serialize;
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
 use tauri::{AppHandle, Manager, State};
 
@@ -166,6 +168,61 @@ fn show_displays(app: AppHandle, shared: State<'_, video::Shared>) -> Vec<String
     }
 }
 
+/// A patch file as the app writes it: the audio patch, and display id ->
+/// placement.
+type AppPatchFile = PatchFile<BTreeMap<String, video::Placement>>;
+
+/// A patch file, read.
+#[derive(Serialize)]
+struct PatchFileView {
+    path: String,
+    /// The show it was made for (its title), if it says.
+    show: String,
+    audio: Option<Patch>,
+    displays: Option<video::DisplayPatch>,
+}
+
+#[tauri::command(async)]
+fn read_patch_file(path: String) -> Result<PatchFileView, String> {
+    let file: AppPatchFile = patch_file::read(Path::new(&path))?;
+    Ok(PatchFileView {
+        path,
+        show: file.show,
+        audio: file.audio,
+        displays: file.displays.map(|d| video::DisplayPatch {
+            displays: d.into_iter().collect(),
+        }),
+    })
+}
+
+/// The patch file beside a show (`show.patch.yaml`), if there is one.
+#[tauri::command(async)]
+fn patch_beside(show: String) -> Option<String> {
+    let path = patch_file::beside(Path::new(&show));
+    path.is_file().then(|| path.display().to_string())
+}
+
+/// The patch file to suggest saving as, for a show.
+#[tauri::command]
+fn patch_file_for(show: String) -> String {
+    patch_file::beside(Path::new(&show)).display().to_string()
+}
+
+/// Save the open show's patch: `audio`, and where its displays show now.
+#[tauri::command(async)]
+fn save_patch_file(
+    app: AppHandle,
+    shared: State<'_, video::Shared>,
+    path: String,
+    title: String,
+    audio: Patch,
+) -> Result<(), String> {
+    let batch = shared.catch_up();
+    let view = video::patch_view(&app, batch.messages.first());
+    let file: AppPatchFile = PatchFile::new(&title, Some(audio), video::placements_now(&view));
+    patch_file::write(Path::new(&path), &file)
+}
+
 #[tauri::command]
 fn go(control: State<'_, Control>, list: Option<String>) -> Result<(), String> {
     control.send(Command::Go(list))
@@ -230,6 +287,10 @@ fn main() {
             display_patch,
             set_display_patch,
             identify_monitors,
+            read_patch_file,
+            patch_beside,
+            patch_file_for,
+            save_patch_file,
             go,
             start,
             stop,

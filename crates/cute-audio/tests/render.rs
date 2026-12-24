@@ -1,8 +1,9 @@
 //! A show rendered to samples: what is heard, and exactly when.
 
-use cute_audio::render::{Action, render};
-use cute_audio::{MediaFiles, decode_file, load_media, write_wav};
+use cute_audio::render::{Action, Interface, render, render_patched};
+use cute_audio::{MediaFiles, SlotRoute, decode_file, load_media, write_wav};
 use cute_engine::load_str;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 const RATE: u32 = 1000;
@@ -88,6 +89,68 @@ cue_lists: [{id: main, cues: [
 
 fn at(samples: &[f32], frame: usize, channel: usize) -> f32 {
     samples[frame * 2 + channel]
+}
+
+#[test]
+fn a_patched_render_plays_each_device_on_its_interface() {
+    let dir = media("patched", &[("tone.wav", &[0.5])]);
+    let show = load_str(
+        "cute: 1
+audio:
+  outputs: [{id: mains, channels: 1}, {id: booth, channels: 1}]
+  devices:
+    - {id: desk, routes: {mains: 1}}
+    - {id: lobby, routes: {booth: 1}}
+cue_lists: [{id: main, cues: [
+  {type: audio, id: m, file: tone.wav, outputs: {mains: 0}, continue: auto_continue},
+  {type: audio, id: b, file: tone.wav, outputs: {booth: 0}, pre_wait: 0.25}]}]",
+    )
+    .unwrap();
+    let loaded = load_media(&show, &MediaFiles::new(&show, &dir.join("show.yaml"))).unwrap();
+    let route = |interface: usize, first_channel: Option<u32>| SlotRoute {
+        play: true,
+        first_channel,
+        interface,
+    };
+    let routes = HashMap::from([
+        ("desk".to_string(), route(0, None)),
+        ("lobby".to_string(), route(1, Some(3))),
+    ]);
+    let interfaces = [
+        Interface {
+            name: "Desk".into(),
+            channels: 2,
+        },
+        Interface {
+            name: "Lobby".into(),
+            channels: 4,
+        },
+    ];
+    let r = render_patched(
+        show,
+        loaded,
+        &[(0.0, Action::Go("main".into()))],
+        RATE,
+        &interfaces,
+        &routes,
+        Some(1.5),
+    )
+    .unwrap();
+    assert_eq!((r.channels, r.samples.len()), (2, 2 * 1500));
+    assert_eq!(r.others.len(), 1);
+    let lobby = &r.others[0];
+    assert_eq!((lobby.name.as_str(), lobby.channels), ("Lobby", 4));
+    assert_eq!(lobby.samples.len(), 4 * 1500, "in step with the main one");
+    // m on the desk's channel 1 from 0; b on the lobby's channel 3 from 0.25.
+    assert!((r.samples[100 * 2] - 0.5).abs() < 1e-4);
+    assert_eq!(r.samples[100 * 2 + 1], 0.0);
+    assert!(
+        r.samples[1300 * 2..].iter().all(|s| *s == 0.0),
+        "b isn't here"
+    );
+    assert_eq!(lobby.samples[200 * 4 + 2], 0.0);
+    assert!((lobby.samples[300 * 4 + 2] - 0.5).abs() < 1e-4);
+    assert_eq!(lobby.samples[300 * 4], 0.0);
 }
 
 #[test]

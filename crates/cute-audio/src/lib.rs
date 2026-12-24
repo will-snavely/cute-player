@@ -13,6 +13,8 @@ pub mod media;
 pub mod mixer;
 pub mod output;
 pub mod patch;
+#[cfg(feature = "serde")]
+pub mod patch_file;
 pub mod player;
 pub mod probe;
 pub mod render;

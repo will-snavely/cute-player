@@ -1,39 +1,79 @@
-//! The device patch from the command line: `--device` and `--patch`, and
-//! saying where each of the show's audio devices will play.
+//! The device patch from the command line: a patch file, `--device` and
+//! `--patch`; saying where each of the show's audio devices will play; and
+//! saving it all to a patch file.
 
 use cute_audio::output::DeviceInfo;
 use cute_audio::patch::{Patch, PatchHow, SlotPatch, auto_patch, find_device};
+use cute_audio::patch_file::{self, Kept, PatchFile};
 use cute_audio::slots;
 use cute_engine::show::Show;
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 pub const HELP: &str = "  By default each of the show's audio devices plays on the interface of the
   same name (or one whose name contains it), the first found being the main
   interface; devices not connected are silent.
+    --patch-file FILE              start from a patch file (the app saves them:
+                                   Show > Save patch); a file beside the show
+                                   named like it (show.patch.yaml) is used
+                                   unless this names another
     --device NAME                  the main interface (its clock is the show's)
     --patch DEVICE=INTERFACE       play the show's DEVICE on INTERFACE (or main)
     --patch DEVICE=INTERFACE@CH    ... with its lowest channel on channel CH
     --patch DEVICE=@CH             ... on the main interface, from channel CH
     --patch DEVICE=off             don't play it
-  For a show that names no devices, leave out DEVICE=: --patch @3.";
+  For a show that names no devices, leave out DEVICE=: --patch @3.
+  check --save-patch FILE saves the patch it worked out, to use again.";
 
-/// The patch the options ask for: matched by name, then `--device`, then
-/// each `--patch`.
+/// The patch the options chose, and where it came from.
+#[derive(Debug, Clone)]
+pub struct Chosen {
+    pub patch: Patch,
+    pub how: PatchHow,
+    /// The patch file it started from.
+    pub file: Option<PathBuf>,
+    /// That file's displays (the app's), kept to save again.
+    pub displays: Option<Kept>,
+}
+
+/// The patch the options ask for: from `--patch-file` (or the file beside
+/// the show), else matched by name; then `--device`, then each `--patch`.
+/// `absent_ok`: `--patch` may name interfaces that aren't connected (to
+/// render for them).
 pub fn from_options(
     show: &Show,
+    show_path: &Path,
     opts: &HashMap<String, Vec<String>>,
     connected: &[DeviceInfo],
-) -> Result<(Patch, PatchHow), String> {
+    absent_ok: bool,
+) -> Result<Chosen, String> {
     let device = opts.get("device").and_then(|v| v.last()).cloned();
-    let (mut patch, mut how) = auto_patch(show, connected, device.clone());
+    let named = opts
+        .get("patch-file")
+        .and_then(|v| v.last())
+        .map(PathBuf::from);
+    let beside = patch_file::beside(show_path);
+    let file = named.or_else(|| beside.is_file().then_some(beside));
+    let read: Option<PatchFile<Kept>> = file
+        .as_deref()
+        .map(|f| patch_file::read(f).map_err(|e| format!("patch file {e}")))
+        .transpose()?;
+    let (displays, audio) = match read {
+        Some(f) => (f.displays, f.audio),
+        None => (None, None),
+    };
+    let (mut patch, mut how) = match audio {
+        Some(p) => (p, PatchHow::Saved),
+        None => auto_patch(show, connected, device.clone()),
+    };
     if let Some(d) = &device
-        && how == PatchHow::Matched
+        && how != PatchHow::Default
     {
-        // Devices matched by name stay where they were found.
-        let matched = patch.device.clone();
+        // Devices already placed on the main interface stay on it.
+        let main = patch.device.clone();
         for s in patch.slots.values_mut() {
             if s.play && s.device.is_none() {
-                s.device = matched.clone();
+                s.device = main.clone();
             }
         }
         patch.device = Some(d.clone());
@@ -88,12 +128,16 @@ pub fn from_options(
             let device = if interface.is_empty() || interface.eq_ignore_ascii_case("main") {
                 None
             } else {
-                Some(find_device(connected, interface).ok_or_else(|| {
-                    format!(
-                        "--patch {spec:?}: no interface like {interface:?} is connected \
-                         (see `cute-player devices`)"
-                    )
-                })?)
+                match find_device(connected, interface) {
+                    Some(found) => Some(found),
+                    None if absent_ok => Some(interface.to_string()),
+                    None => {
+                        return Err(format!(
+                            "--patch {spec:?}: no interface like {interface:?} is connected \
+                             (see `cute-player devices`)"
+                        ));
+                    }
+                }
             };
             SlotPatch {
                 play: true,
@@ -104,17 +148,89 @@ pub fn from_options(
         patch.slots.insert(found.id.clone(), entry);
         how = PatchHow::Saved;
     }
-    Ok((patch, how))
+    Ok(Chosen {
+        patch,
+        how,
+        file,
+        displays,
+    })
 }
 
-/// Where each of the show's audio devices plays by `patch`, a line each,
-/// with what's wrong (not connected, too few channels).
-pub fn describe(
+/// Save `chosen` (its patch, and the displays of the file it came from) as
+/// a patch file.
+pub fn save(show: &Show, chosen: &Chosen, path: &Path) -> Result<(), String> {
+    let file = PatchFile::new(
+        &show.title,
+        Some(chosen.patch.clone()),
+        chosen.displays.clone(),
+    );
+    patch_file::write(path, &file)
+}
+
+/// For rendering: the connected interfaces, plus a stand-in for each one
+/// `patch` names that isn't connected (with as many channels as the show
+/// sends it, at least 2), and the main interface's name. `channels`: the
+/// main interface's channel count instead of its own.
+pub fn offline(
     show: &Show,
     patch: &Patch,
-    how: PatchHow,
     connected: &[DeviceInfo],
-) -> Vec<String> {
+    channels: Option<u16>,
+) -> (Vec<DeviceInfo>, String) {
+    let mut here = connected.to_vec();
+    // The highest channel each interface (None: the main one) is sent.
+    let mut highest: HashMap<Option<String>, u32> = HashMap::new();
+    for (index, slot) in slots(show).into_iter().enumerate() {
+        let asked = patch.slots.get(&slot.id);
+        if !asked.map_or(index == 0, |s| s.play) || slot.needs == 0 {
+            continue;
+        }
+        let first = asked.and_then(|s| s.first_channel).unwrap_or(slot.lowest);
+        let on = asked.and_then(|s| s.device.clone());
+        let top = highest.entry(on).or_default();
+        *top = (*top).max(first + slot.needs - 1);
+    }
+    let stand_in = |name: &str, on: Option<String>, default: bool| DeviceInfo {
+        name: name.to_string(),
+        channels: highest.get(&on).copied().unwrap_or(0).max(2) as u16,
+        rate: 48000,
+        default,
+    };
+    let main = match &patch.device {
+        Some(name) => match find_device(&here, name) {
+            Some(found) => found,
+            None => {
+                here.push(stand_in(name, None, false));
+                name.clone()
+            }
+        },
+        None => match here.iter().find(|d| d.default) {
+            Some(d) => d.name.clone(),
+            None => {
+                here.push(stand_in("the default output", None, true));
+                "the default output".to_string()
+            }
+        },
+    };
+    for s in patch.slots.values() {
+        if let Some(name) = s.device.as_deref().filter(|_| s.play)
+            && find_device(&here, name).is_none()
+        {
+            here.push(stand_in(name, Some(name.to_string()), false));
+        }
+    }
+    if let Some(c) = channels
+        && let Some(d) = here.iter_mut().find(|d| d.name == main)
+    {
+        d.channels = c;
+    }
+    (here, main)
+}
+
+/// Where each of the show's audio devices plays by the chosen patch, a line
+/// each, with what's wrong (not connected, too few channels).
+pub fn describe(show: &Show, chosen: &Chosen, connected: &[DeviceInfo]) -> Vec<String> {
+    let (patch, how) = (&chosen.patch, chosen.how);
     let info = |name: &str| -> Option<&DeviceInfo> {
         let found = find_device(connected, name)?;
         connected.iter().find(|d| d.name == found)
@@ -124,6 +240,9 @@ pub fn describe(
         None => connected.iter().find(|d| d.default),
     };
     let mut lines = Vec::new();
+    if let Some(f) = &chosen.file {
+        lines.push(format!("Patch: from {}", f.display()));
+    }
     match (&patch.device, main) {
         (_, Some(m)) => lines.push(format!(
             "Main interface: {} ({} ch, {} Hz){}",
@@ -227,6 +346,15 @@ cue_lists: [{id: main, cues: []}]";
         m
     }
 
+    /// A show file's path where nothing is beside it.
+    fn nowhere() -> PathBuf {
+        std::env::temp_dir().join("cute-player-no-such-folder/show.yaml")
+    }
+
+    fn choose(show: &Show, o: &HashMap<String, Vec<String>>, here: &[DeviceInfo]) -> Chosen {
+        from_options(show, &nowhere(), o, here, false).unwrap()
+    }
+
     #[test]
     fn devices_match_by_name_and_patches_move_them() {
         let show = cute_engine::load_str(SHOW).unwrap();
@@ -235,13 +363,14 @@ cue_lists: [{id: main, cues: []}]";
             device("Focusrite USB", 8, false),
             device("MOTU M4", 4, false),
         ];
-        let (patch, how) = from_options(&show, &opts(&[]), &here).unwrap();
+        let chosen = choose(&show, &opts(&[]), &here);
+        let (patch, how) = (&chosen.patch, chosen.how);
         assert_eq!(
             (patch.device.as_deref(), how),
             (Some("Focusrite USB"), PatchHow::Matched)
         );
         assert!(patch.slots["desk"].play && !patch.slots["booth"].play);
-        let lines = describe(&show, &patch, how, &here).join("\n");
+        let lines = describe(&show, &chosen, &here).join("\n");
         assert!(
             lines.contains("Device \"desk\" (Focusrite): channels 1-2 on Focusrite USB"),
             "{lines}"
@@ -252,7 +381,8 @@ cue_lists: [{id: main, cues: []}]";
         );
 
         let o = opts(&[("device", "Speakers"), ("patch", "booth=motu@1")]);
-        let (patch, how) = from_options(&show, &o, &here).unwrap();
+        let chosen = choose(&show, &o, &here);
+        let (patch, how) = (&chosen.patch, chosen.how);
         assert_eq!(
             (patch.device.as_deref(), how),
             (Some("Speakers"), PatchHow::Saved)
@@ -267,19 +397,14 @@ cue_lists: [{id: main, cues: []}]";
             (booth.play, booth.first_channel, booth.device.as_deref()),
             (true, Some(1), Some("MOTU M4"))
         );
-        let lines = describe(&show, &patch, how, &here).join("\n");
+        let lines = describe(&show, &chosen, &here).join("\n");
         assert!(lines.contains("Main interface: Speakers"), "{lines}");
         assert!(lines.contains("channels 1-2 on MOTU M4"), "{lines}");
 
         let o = opts(&[("patch", "desk=@2"), ("patch", "booth=off")]);
-        let (patch, _) = from_options(&show, &o, &[device("Speakers", 2, true)]).unwrap();
-        let lines = describe(
-            &show,
-            &patch,
-            PatchHow::Saved,
-            &[device("Speakers", 2, true)],
-        )
-        .join("\n");
+        let speakers = [device("Speakers", 2, true)];
+        let chosen = choose(&show, &o, &speakers);
+        let lines = describe(&show, &chosen, &speakers).join("\n");
         assert!(
             lines.contains("channels 2-3 on Speakers, which has 2: PAST THE END"),
             "{lines}"
@@ -287,10 +412,85 @@ cue_lists: [{id: main, cues: []}]";
     }
 
     #[test]
+    fn a_patch_file_saved_is_used_again_and_beside_the_show_by_itself() {
+        let show = cute_engine::load_str(SHOW).unwrap();
+        let dir = std::env::temp_dir().join(format!("cute-player-patch-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let show_path = dir.join("hamlet.yaml");
+        let here = [device("Speakers", 2, true), device("MOTU M4", 4, false)];
+
+        // Worked out from options, then saved beside the show.
+        let o = opts(&[("patch", "desk=main"), ("patch", "booth=motu@3")]);
+        let chosen = from_options(&show, &show_path, &o, &here, false).unwrap();
+        assert_eq!(chosen.file, None);
+        let saved = patch_file::beside(&show_path);
+        save(&show, &chosen, &saved).unwrap();
+
+        // Found by itself next time, and nothing else needed.
+        let again = from_options(&show, &show_path, &opts(&[]), &here, false).unwrap();
+        assert_eq!(again.file.as_deref(), Some(saved.as_path()));
+        assert_eq!(again.patch, chosen.patch);
+        assert_eq!(again.how, PatchHow::Saved);
+        let lines = describe(&show, &again, &here).join("\n");
+        assert!(lines.starts_with("Patch: from "), "{lines}");
+        assert!(lines.contains("channels 3-4 on MOTU M4"), "{lines}");
+
+        // --device moves the main interface. desk was on the main one with
+        // no interface named (the system default), so it moves with it;
+        // booth stays on the MOTU.
+        let moved = from_options(
+            &show,
+            &show_path,
+            &opts(&[("device", "MOTU")]),
+            &here,
+            false,
+        )
+        .unwrap();
+        assert_eq!(moved.patch.device.as_deref(), Some("MOTU"));
+        assert_eq!(moved.patch.slots["desk"].device, None);
+        assert_eq!(
+            moved.patch.slots["booth"].device.as_deref(),
+            Some("MOTU M4")
+        );
+
+        // A broken file says so rather than being passed over.
+        std::fs::write(&saved, "cute: 1").unwrap();
+        let err = from_options(&show, &show_path, &opts(&[]), &here, false).unwrap_err();
+        assert!(err.contains("not a cute-player patch file"), "{err}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn rendering_stands_in_for_interfaces_not_here() {
+        let show = cute_engine::load_str(SHOW).unwrap();
+        let o = opts(&[
+            ("device", "Focusrite"),
+            ("patch", "desk=main"),
+            ("patch", "booth=MOTU@5"),
+        ]);
+        let chosen = from_options(&show, &nowhere(), &o, &[], true).unwrap();
+        let (here, main) = offline(&show, &chosen.patch, &[], None);
+        assert_eq!(main, "Focusrite");
+        let channels = |name: &str| here.iter().find(|d| d.name == name).unwrap().channels;
+        assert_eq!(channels("Focusrite"), 2, "desk: channels 1-2");
+        assert_eq!(channels("MOTU"), 6, "booth: channels 5-6");
+        let lines = describe(&show, &chosen, &here).join("\n");
+        assert!(lines.contains("channels 5-6 on MOTU"), "{lines}");
+
+        // Nothing at all connected: the default output, as many channels as asked.
+        let chosen = from_options(&show, &nowhere(), &opts(&[]), &[], true).unwrap();
+        let (here, main) = offline(&show, &chosen.patch, &[], Some(4));
+        assert_eq!(main, "the default output");
+        assert_eq!(here[0].channels, 4);
+    }
+
+    #[test]
     fn bad_patches_say_why() {
         let show = cute_engine::load_str(SHOW).unwrap();
         let here = [device("Speakers", 2, true)];
-        let err = |spec: &str| from_options(&show, &opts(&[("patch", spec)]), &here).unwrap_err();
+        let err = |spec: &str| {
+            from_options(&show, &nowhere(), &opts(&[("patch", spec)]), &here, false).unwrap_err()
+        };
         assert!(err("@3").contains("which device? DEVICE=INTERFACE (the show's: desk, booth)"));
         assert!(err("stage=main").contains("no audio device \"stage\""));
         assert!(err("desk=Focusrite").contains("no interface like \"Focusrite\" is connected"));
@@ -300,7 +500,16 @@ cue_lists: [{id: main, cues: []}]";
             "cute: 1\naudio: {outputs: [{id: m, channels: 2}]}\ncue_lists: [{id: main, cues: []}]",
         )
         .unwrap();
-        let (patch, _) = from_options(&plain, &opts(&[("patch", "@3")]), &here).unwrap();
-        assert_eq!(patch.slots[""].first_channel, Some(3));
+        let chosen = choose(&plain, &opts(&[("patch", "@3")]), &here);
+        assert_eq!(chosen.patch.slots[""].first_channel, Some(3));
+        let err = from_options(
+            &show,
+            &nowhere(),
+            &opts(&[("patch-file", "/no/such/file.yaml")]),
+            &here,
+            false,
+        )
+        .unwrap_err();
+        assert!(err.starts_with("patch file "), "{err}");
     }
 }

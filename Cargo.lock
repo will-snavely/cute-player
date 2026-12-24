@@ -604,6 +604,7 @@ dependencies = [
  "hound",
  "rtrb",
  "serde",
+ "serde_yaml_ng",
  "symphonia",
 ]
 
