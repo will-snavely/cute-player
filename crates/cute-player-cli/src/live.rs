@@ -3,7 +3,8 @@
 use cute_audio::mixer::mixer;
 use cute_audio::output;
 use cute_audio::render::{Action, render as render_show};
-use cute_audio::{MediaFiles, Player, Routing, engine_for, load_media, write_wav};
+use cute_audio::{AudioOutput, MediaFiles, Routing, engine_for, load_media, show_time, write_wav};
+use cute_engine::Runner;
 use cute_engine::show::Show;
 use cute_engine::{Event, EventKind};
 use std::collections::HashMap;
@@ -77,9 +78,6 @@ fn load(
             clips.len(),
             started.elapsed().as_secs_f64()
         );
-    }
-    for line in Player::silent_cues(&show) {
-        println!("  note: {line}");
     }
     Ok((show, clips))
 }
@@ -209,19 +207,23 @@ pub fn run(path: &Path, args: &[&str]) -> ExitCode {
         let shown = show.clone();
         let engine = engine_for(show, &clips).map_err(|e| e.to_string())?;
         let (mix, commands, garbage) = mixer(rate, channels);
-        let mut player = Player::new(engine, clips, routing, rate, commands, garbage);
-        player.lookahead = number(&opts, "lookahead")?.unwrap_or(0.05);
+        let mut runner = Runner::new(engine).with(Box::new(AudioOutput::new(
+            clips, routing, rate, commands, garbage,
+        )));
+        for line in runner.unplayed() {
+            println!("  note: {line}");
+        }
+        let lookahead = number(&opts, "lookahead")?.unwrap_or(0.05);
         let out = output::start(device, mix)?;
         println!(
             "Playing on {} ({} ch, {} Hz). Type 'help' for commands.",
             out.name, out.channels, out.rate
         );
-        let standby = |p: &Player| {
-            p.engine
-                .playhead(&first_list)
-                .map_or("(end of list)".to_string(), |c| label(&shown, c))
-        };
-        println!("standby  {}", standby(&player));
+        let standby = runner
+            .engine
+            .playhead(&first_list)
+            .map_or("(end of list)".to_string(), |c| label(&shown, c));
+        println!("standby  {standby}");
 
         let (tx, rx) = mpsc::channel::<Option<String>>();
         std::thread::spawn(move || {
@@ -235,15 +237,19 @@ pub fn run(path: &Path, args: &[&str]) -> ExitCode {
 
         let mut input_open = true;
         loop {
-            for event in player.tick(out.frame()).map_err(|e| e.to_string())? {
+            let now = show_time(out.frame(), out.rate, lookahead);
+            for event in runner.advance(now).map_err(|e| e.to_string())? {
                 if let Some(line) = describe(&shown, &event) {
                     println!("{line}");
                 }
             }
+            for note in runner.take_notes() {
+                println!("  note: {note}");
+            }
             match rx.try_recv() {
                 Ok(Some(line)) => {
                     let words: Vec<&str> = line.split_whitespace().collect();
-                    let engine = &mut player.engine;
+                    let engine = &mut runner.engine;
                     let done = match words.as_slice() {
                         [] | ["go"] => engine.go(&first_list),
                         ["go", list] => engine.go(list),
@@ -269,7 +275,7 @@ pub fn run(path: &Path, args: &[&str]) -> ExitCode {
                     if let Err(e) = done {
                         println!("  {e}");
                     }
-                    for event in player.sync() {
+                    for event in runner.sync() {
                         if let Some(line) = describe(&shown, &event) {
                             println!("{line}");
                         }
@@ -279,7 +285,7 @@ pub fn run(path: &Path, args: &[&str]) -> ExitCode {
                 Err(mpsc::TryRecvError::Empty) => {}
             }
             // With input closed (a script piped in), finish what's playing, then stop.
-            if !input_open && !player.busy() {
+            if !input_open && !runner.busy() {
                 std::thread::sleep(Duration::from_millis(200));
                 return Ok(());
             }

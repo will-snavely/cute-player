@@ -463,6 +463,26 @@ impl Engine {
         Ok(())
     }
 
+    /// End a cue's action now, as if it had played out (an output saying it's
+    /// done: a video at its last frame, a script that exited). Its end triggers
+    /// and auto-follow run. It does nothing unless the cue is running its
+    /// action: not when it's inactive, in its pre-wait, or paused.
+    pub fn end_cue(&mut self, id: &str) -> Result<()> {
+        if matches!(self.cue(id)?.kind, CueKind::Group { .. }) {
+            return Err(EngineError(format!(
+                "{}: a group ends when its cues do",
+                self.cues[id].label()
+            )));
+        }
+        if let Some(run) = self.active_run(id)
+            && self.runs[run].acting
+            && !self.paused(self.runs[run].clock)
+        {
+            self.end(run);
+        }
+        Ok(())
+    }
+
     pub fn pause(&mut self, id: &str) -> Result<()> {
         self.pause_or_resume(id, true)
     }
@@ -518,6 +538,8 @@ impl Engine {
 
     /// Run everything due up to `until` (show time), then set the clock there.
     pub fn advance(&mut self, until: f64) -> Result<()> {
+        // The runaway guard counts this call's events, not the whole show's.
+        let first = self.events.len();
         while let Some(top) = self.heap.peek() {
             if top.time > until + 1e-12 {
                 break;
@@ -535,7 +557,7 @@ impl Engine {
             self.timers[entry.timer].cancelled = true;
             let act = self.timers[entry.timer].act;
             self.perform(act)?;
-            if self.events.len() > MAX_EVENTS {
+            if self.events.len() - first > MAX_EVENTS {
                 return Err(EngineError(
                     "too many events: do cues start each other with no delay?".into(),
                 ));

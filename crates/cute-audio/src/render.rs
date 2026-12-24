@@ -2,9 +2,9 @@
 
 use crate::decode::Clip;
 use crate::mixer::mixer;
-use crate::player::{Player, Routing, engine_for};
+use crate::player::{AudioOutput, LOOKAHEAD, Routing, engine_for, show_time};
 use cute_engine::show::Show;
-use cute_engine::{EngineError, Event};
+use cute_engine::{EngineError, Event, Runner};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -38,10 +38,14 @@ pub fn render(
     channels: usize,
     length: Option<f64>,
 ) -> Result<Rendered, EngineError> {
-    let (routing, warnings) = Routing::for_show(&show, channels);
+    let (routing, mut warnings) = Routing::for_show(&show, channels);
     let engine = engine_for(show, &clips)?;
     let (mut mixer, commands, garbage) = mixer(rate, channels);
-    let mut player = Player::new(engine, clips, routing, rate, commands, garbage);
+    let mut runner = Runner::new(engine).with(Box::new(AudioOutput::new(
+        clips, routing, rate, commands, garbage,
+    )));
+    warnings.extend(runner.unplayed());
+    let lookahead = LOOKAHEAD;
     let mut script: Vec<(f64, Action)> = script.to_vec();
     script.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut script = script.into_iter().peekable();
@@ -55,14 +59,14 @@ pub fn render(
             break;
         }
         // Actions due by the time the engine reaches (heard + lookahead).
-        let horizon = heard + player.lookahead;
+        let horizon = heard + lookahead;
         while let Some((t, _)) = script.peek() {
             if *t > horizon {
                 break;
             }
             let (t, action) = script.next().expect("peeked");
-            player.advance_to(t)?;
-            let engine = &mut player.engine;
+            runner.advance(t)?;
+            let engine = &mut runner.engine;
             match &action {
                 Action::Go(list) => engine.go(list)?,
                 Action::Start(id) => engine.start(id)?,
@@ -71,19 +75,19 @@ pub fn render(
                 Action::Resume(id) => engine.resume(id)?,
                 Action::StopAll => engine.stop_all(),
             }
-            player.sync();
+            runner.sync();
         }
-        player.tick(mixer.frame)?;
+        runner.advance(show_time(mixer.frame, rate, lookahead))?;
         if length.is_none()
             && script.peek().is_none()
-            && !player.busy()
+            && !runner.busy()
             && mixer.playing() == 0
             && heard > 0.0
         {
             break;
         }
         // Never render past what the engine has decided: at most the lookahead.
-        let ahead = (player.lookahead * f64::from(rate)).floor().max(1.0) as usize;
+        let ahead = (lookahead * f64::from(rate)).floor().max(1.0) as usize;
         let frames = BLOCK
             .min(ahead)
             .min(((limit - heard) * f64::from(rate)).ceil().max(1.0) as usize);
@@ -95,7 +99,10 @@ pub fn render(
         rate,
         channels,
         samples,
-        events: player.engine.events,
-        warnings,
+        warnings: {
+            warnings.extend(runner.take_notes());
+            warnings
+        },
+        events: runner.engine.events,
     })
 }

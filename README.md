@@ -23,11 +23,22 @@ line; video, images and lighting run on time but aren't output yet.
 
 | Path | What |
 |---|---|
-| `crates/cute-engine` | Show loader and cue engine. No audio, no UI: it decides what happens when, and how loud. |
-| `crates/cute-audio` | Decoding (symphonia), the real-time mixer, device output (cpal), and the loop that runs the engine on the audio clock. |
+| `crates/cute-engine` | Show loader and cue engine. No audio, no UI: it decides what happens when, and how loud. Also the `Runner`, which hands the engine's events to outputs. |
+| `crates/cute-audio` | Decoding (symphonia), the real-time mixer, device output (cpal), and `AudioOutput`, which plays audio cues. |
 | `crates/cute-player-cli` | The `cute-player` command. |
 | `app/` | The desktop app (Tauri 2): a React page in `app/src`, its native side in `app/src-tauri`. |
 | `conformance/` | cute's conformance cases, copied from cute (`scripts/sync-conformance.sh`). |
+
+### Outputs
+
+The engine runs every cue's timing: waits, continues, fades, groups,
+stops. Anything a cue does beyond that (making sound, and later showing
+video, sending lighting or running a script) is done by an **output**: a
+`CueOutput` added to the `Runner`. An output says which cues it plays, gets
+their events (start, action, end, stopped, paused, resumed) as the engine
+makes them, and can end a cue when it has played out. Audio is the first
+output; cues no output plays still run on time, and are listed before the
+show.
 
 ### How sound is played
 

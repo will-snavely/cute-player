@@ -67,6 +67,21 @@ fn cues_starting_each_other_with_no_delay_are_caught() {
 }
 
 #[test]
+fn a_long_show_is_not_a_runaway() {
+    // The guard (100,000 events) counts one advance's events, not the show's:
+    // 40,000 GOs on a memo, a moment apart, make 120,000+ events in all.
+    let mut e = engine(
+        "cute: 1\ncue_lists: [{id: main, cues: [{type: memo, id: m}]}]",
+        1.0,
+    );
+    for t in 0..40_000 {
+        e.start("m").unwrap();
+        e.advance(f64::from(t) * 0.01).unwrap();
+    }
+    assert!(e.events.len() > 100_000);
+}
+
+#[test]
 fn second_stop_all_stops_at_once() {
     let mut e = engine(
         "cute: 1\ncue_lists: [{id: main, cues: [{type: wait, id: a, duration: 10}]}]",

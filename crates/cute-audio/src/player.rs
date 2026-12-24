@@ -1,14 +1,16 @@
-//! The control side: drives the engine on the audio clock and tells the mixer what to play.
+//! The audio output: tells the mixer what to play as the engine runs.
 //!
 //! The engine runs a little ahead of what is being heard (`lookahead`), so a
 //! sound it starts can be scheduled on its exact output frame. The price is
 //! that a GO is heard `lookahead` after it is pressed.
+//!
+//! Also here: routing, decoding a show's sounds, and an engine that knows their lengths.
 
 use crate::decode::{Clip, decode_file};
 use crate::media::MediaFiles;
 use crate::mixer::{Command, Gains, Garbage, VoiceId};
-use cute_engine::show::{CueKind, Show};
-use cute_engine::{Engine, EngineError, Event, EventKind, MediaInfo, Values};
+use cute_engine::show::{Cue, CueKind, Show};
+use cute_engine::{CueOutput, Cx, Engine, EngineError, Event, EventKind, MediaInfo, Values};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -171,39 +173,37 @@ struct Voice {
     channels: usize,
 }
 
-pub struct Player {
-    pub engine: Engine,
+/// Plays audio cues (and video cues' sound) through the mixer.
+///
+/// Times become mixer frames: show time `t` is frame `t * rate`, so whoever
+/// drives the [`Runner`](cute_engine::Runner) must keep show time on the
+/// mixer's clock (frames played / rate, plus a lookahead).
+pub struct AudioOutput {
     pub rate: u32,
-    pub lookahead: f64,
     pub routing: Routing,
     clips: HashMap<String, Arc<Clip>>,
     commands: rtrb::Producer<Command>,
     garbage: rtrb::Consumer<Garbage>,
-    seen: usize,
     voices: HashMap<String, Voice>,
     next_id: VoiceId,
-    /// Commands the mixer's queue had no room for, sent on the next tick.
+    /// Commands the mixer's queue had no room for, sent on the next sync.
     backlog: Vec<Command>,
 }
 
-impl Player {
+impl AudioOutput {
     pub fn new(
-        engine: Engine,
         clips: HashMap<String, Arc<Clip>>,
         routing: Routing,
         rate: u32,
         commands: rtrb::Producer<Command>,
         garbage: rtrb::Consumer<Garbage>,
-    ) -> Player {
-        Player {
-            engine,
+    ) -> AudioOutput {
+        AudioOutput {
             rate,
-            lookahead: LOOKAHEAD,
             routing,
             clips,
             commands,
             garbage,
-            seen: 0,
             voices: HashMap::new(),
             next_id: 1,
             backlog: Vec::new(),
@@ -213,70 +213,38 @@ impl Player {
     pub fn frame_of(&self, t: f64) -> u64 {
         (t * f64::from(self.rate)).round().max(0.0) as u64
     }
+}
 
-    /// Run the engine up to what's heard at `frame` plus the lookahead, and send
-    /// the mixer what changed. Returns the new events.
-    pub fn tick(&mut self, frame: u64) -> Result<Vec<Event>, EngineError> {
-        while self.garbage.pop().is_ok() {}
-        let target = frame as f64 / f64::from(self.rate) + self.lookahead;
-        if target > self.engine.now {
-            self.engine.advance(target)?;
-        }
-        Ok(self.sync())
+/// Show time for a mixer that has played `frame` frames: what's heard, plus the lookahead.
+pub fn show_time(frame: u64, rate: u32, lookahead: f64) -> f64 {
+    frame as f64 / f64::from(rate) + lookahead
+}
+
+impl CueOutput for AudioOutput {
+    fn name(&self) -> &str {
+        "audio"
     }
 
-    /// Advance the engine to show time `t` (for scripted actions), sending what changed.
-    pub fn advance_to(&mut self, t: f64) -> Result<Vec<Event>, EngineError> {
-        if t > self.engine.now {
-            self.engine.advance(t)?;
-        }
-        Ok(self.sync())
+    fn handles(&self, cue: &Cue) -> bool {
+        cue.playback().is_some() && self.clips.contains_key(&cue.id)
     }
 
-    /// Hand new events to the mixer and refresh every sound's gains and rate.
-    pub fn sync(&mut self) -> Vec<Event> {
-        let events: Vec<Event> = self.engine.events[self.seen..].to_vec();
-        self.seen = self.engine.events.len();
-        for event in &events {
-            self.handle(event);
-        }
-        let at = self.frame_of(self.engine.now);
-        let cues: Vec<String> = self.voices.keys().cloned().collect();
-        for cue in cues {
-            let Some(values) = self.engine.values(&cue) else {
-                continue;
-            };
-            let voice = &self.voices[&cue];
-            let (id, channels) = (voice.id, voice.channels);
-            let gains = self.routing.gains(&values, channels);
-            self.send(Command::Gains { id, at, gains });
-            self.send(Command::Rate {
-                id,
-                at,
-                rate: values.rate,
-            });
-        }
-        self.flush();
-        events
+    fn covers(&self, cue: &Cue) -> bool {
+        matches!(cue.kind, CueKind::Audio(_)) && self.handles(cue)
     }
 
-    fn handle(&mut self, event: &Event) {
-        let Some(cue_id) = event.cue.clone() else {
-            return;
-        };
+    fn event(&mut self, cx: &mut Cx, cue: &Cue, event: &Event) {
+        let cue_id = cue.id.clone();
         let at = self.frame_of(event.at);
         match event.kind {
             EventKind::Action => {
-                let Some(cue) = self.engine.show.find(&cue_id).cloned() else {
-                    return;
-                };
                 let Some(playback) = cue.playback() else {
                     return;
                 };
                 let Some(clip) = self.clips.get(&cue_id).cloned() else {
                     return;
                 };
-                let Some(values) = self.engine.values(&cue_id) else {
+                let Some(values) = cx.engine.values(&cue_id) else {
                     return;
                 };
                 let channels = clip.channels as usize;
@@ -324,6 +292,30 @@ impl Player {
         }
     }
 
+    /// Refresh every sound's gains and rate for `cx.engine.now`.
+    fn sync(&mut self, cx: &mut Cx) {
+        while self.garbage.pop().is_ok() {}
+        let at = self.frame_of(cx.engine.now);
+        let cues: Vec<String> = self.voices.keys().cloned().collect();
+        for cue in cues {
+            let Some(values) = cx.engine.values(&cue) else {
+                continue;
+            };
+            let voice = &self.voices[&cue];
+            let (id, channels) = (voice.id, voice.channels);
+            let gains = self.routing.gains(&values, channels);
+            self.send(Command::Gains { id, at, gains });
+            self.send(Command::Rate {
+                id,
+                at,
+                rate: values.rate,
+            });
+        }
+        self.flush();
+    }
+}
+
+impl AudioOutput {
     fn send(&mut self, command: Command) {
         if !self.backlog.is_empty() {
             self.backlog.push(command);
@@ -339,27 +331,5 @@ impl Player {
         for command in backlog {
             self.send(command);
         }
-    }
-
-    /// Whether any sound is playing or due, or any cue is active.
-    pub fn busy(&self) -> bool {
-        !self.engine.active().is_empty() || self.engine.next_due().is_some()
-    }
-
-    /// Kinds of cues this version runs on time but doesn't output.
-    pub fn silent_cues(show: &Show) -> Vec<String> {
-        show.walk()
-            .into_iter()
-            .filter_map(|cue| match cue.kind {
-                CueKind::Video { .. } | CueKind::Image { .. } => Some(format!(
-                    "{}: video and images aren't shown yet",
-                    cue.label()
-                )),
-                CueKind::Light { .. } => {
-                    Some(format!("{}: lighting isn't output yet", cue.label()))
-                }
-                _ => None,
-            })
-            .collect()
     }
 }

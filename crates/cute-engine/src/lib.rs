@@ -2,14 +2,17 @@
 //!
 //! - [`show`]: the show model and loader (YAML or JSON).
 //! - [`engine`]: the cue engine, driven by the caller's clock.
+//! - [`runner`]: the engine plus outputs ([`CueOutput`]) that play its cues.
 //! - [`conformance`]: runs cute's conformance cases against the engine.
 //!
-//! No audio here: the engine says what should sound and how loud; an
-//! output layer plays it.
+//! No audio here: the engine says what should sound and how loud; outputs
+//! (cute-audio's, for sound) play it.
 
 pub mod conformance;
 pub mod engine;
+pub mod runner;
 pub mod show;
 
 pub use engine::{Engine, EngineError, Event, EventKind, MediaInfo, RunStatus, Values};
+pub use runner::{CueOutput, Cx, Runner};
 pub use show::{LoadError, Show, load_file, load_str};

@@ -7,7 +7,8 @@
 
 use cute_audio::mixer::mixer;
 use cute_audio::output::{self, Output};
-use cute_audio::{Clip, MediaFiles, Player, Routing, engine_for, load_media};
+use cute_audio::{AudioOutput, Clip, MediaFiles, Routing, engine_for, load_media, show_time};
+use cute_engine::Runner;
 use cute_engine::show::{ContinueMode, Cue, CueKind, Show};
 use cute_engine::{Event, EventKind};
 use serde::Serialize;
@@ -196,7 +197,7 @@ struct StatusView {
 }
 
 struct Live {
-    player: Player,
+    runner: Runner,
     output: Output,
     first_list: String,
     /// The show as loaded, to play it again on another device without decoding.
@@ -226,12 +227,16 @@ fn run(app: AppHandle, rx: Receiver<Command>) {
             handle(&app, &mut live, command);
         }
         let Some(show) = live.as_mut() else { continue };
-        match show.player.tick(show.output.frame()) {
+        let now = show_time(show.output.frame(), show.output.rate, LOOKAHEAD);
+        match show.runner.advance(now) {
             Ok(events) => send_events(&app, &events),
             Err(e) => {
                 let _ = app.emit("player-error", e.to_string());
-                show.player.engine.stop_all();
+                show.runner.engine.stop_all();
             }
+        }
+        for note in show.runner.take_notes() {
+            let _ = app.emit("player-error", note);
         }
         if last_status.elapsed() >= STATUS_EVERY {
             last_status = Instant::now();
@@ -268,7 +273,7 @@ fn handle(app: &AppHandle, live: &mut Option<Live>, command: Command) {
         _ if live.is_none() => Err("no show is open".to_string()),
         command => {
             let show = live.as_mut().expect("checked above");
-            let engine = &mut show.player.engine;
+            let engine = &mut show.runner.engine;
             let done = match command {
                 Command::Go(list) => engine.go(list.as_deref().unwrap_or(&show.first_list)),
                 Command::Start(id) => engine.start(&id),
@@ -284,7 +289,7 @@ fn handle(app: &AppHandle, live: &mut Option<Live>, command: Command) {
                     unreachable!("handled above")
                 }
             };
-            let events = show.player.sync();
+            let events = show.runner.sync();
             send_events(app, &events);
             let _ = app.emit("status", status(show));
             done.map_err(|e| e.to_string())
@@ -298,16 +303,16 @@ fn handle(app: &AppHandle, live: &mut Option<Live>, command: Command) {
 /// Reopen the show on another device, keeping where each list's playhead is.
 fn set_device(live: &mut Option<Live>, device: Option<&str>) -> Result<ShowView, String> {
     let current = live.as_ref().ok_or("no show is open")?;
-    if !current.player.engine.active().is_empty() {
+    if !current.runner.engine.active().is_empty() {
         return Err("stop the show before changing the output device".to_string());
     }
     let source = current.source.clone();
-    let playheads = current.player.engine.playheads.clone();
+    let playheads = current.runner.engine.playheads.clone();
     // Let the old device go first: some systems allow one stream.
     *live = None;
     let (mut new, view) = open(source, device)?;
     for (list, cue) in playheads {
-        let _ = new.player.engine.set_playhead(&list, cue.as_deref());
+        let _ = new.runner.engine.set_playhead(&list, cue.as_deref());
     }
     *live = Some(new);
     Ok(view)
@@ -359,8 +364,7 @@ fn open(loaded: Loaded, device: Option<&str>) -> Result<(Live, ShowView), String
     let (routing, route_warnings) = Routing::for_show(&show, channels);
     let mut warnings: Vec<String> = device_warning.into_iter().collect();
     warnings.extend(route_warnings);
-    warnings.extend(Player::silent_cues(&show));
-    let view = ShowView {
+    let mut view = ShowView {
         title: show.title.clone(),
         path: path.display().to_string(),
         media_folder: media_folder.map(|f| f.display().to_string()),
@@ -379,11 +383,13 @@ fn open(loaded: Loaded, device: Option<&str>) -> Result<(Live, ShowView), String
         warnings,
     };
     let engine = engine_for(show, &clips).map_err(|e| e.to_string())?;
-    let mut player = Player::new(engine, clips, routing, rate, commands, garbage);
-    player.lookahead = LOOKAHEAD;
+    let runner = Runner::new(engine).with(Box::new(AudioOutput::new(
+        clips, routing, rate, commands, garbage,
+    )));
+    view.warnings.extend(runner.unplayed());
     Ok((
         Live {
-            player,
+            runner,
             output,
             first_list,
             source,
@@ -466,8 +472,8 @@ fn send_events(app: &AppHandle, events: &[Event]) {
 }
 
 fn status(live: &Live) -> StatusView {
-    let engine = &live.player.engine;
-    let heard = live.output.frame() as f64 / f64::from(live.player.rate);
+    let engine = &live.runner.engine;
+    let heard = show_time(live.output.frame(), live.output.rate, 0.0);
     // The engine runs a little ahead of the speakers: show what's heard.
     let behind = (engine.now - heard).max(0.0);
     StatusView {

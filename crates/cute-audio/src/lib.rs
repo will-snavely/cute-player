@@ -3,7 +3,7 @@
 //! - [`decode`]: media files into memory (symphonia).
 //! - [`media`]: finding a show's files (beside the show, or in a chosen media folder).
 //! - [`mixer`]: the real-time mixer, fed by lock-free queues.
-//! - [`player`]: drives the engine on the audio clock and feeds the mixer; routing.
+//! - [`player`]: the audio output ([`AudioOutput`], a cute-engine `CueOutput`) feeding the mixer; routing.
 //! - [`output`]: plays the mixer on a sound device (cpal).
 //! - [`render`]: the same, without a device, into samples.
 
@@ -16,4 +16,4 @@ pub mod render;
 
 pub use decode::{Clip, decode_file, write_wav};
 pub use media::MediaFiles;
-pub use player::{Player, Routing, engine_for, load_media};
+pub use player::{AudioOutput, LOOKAHEAD, Routing, engine_for, load_media, show_time};
