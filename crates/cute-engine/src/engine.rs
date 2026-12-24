@@ -51,6 +51,7 @@ pub enum EventKind {
     /// `list` has a new playhead: `cue`, or none.
     Playhead,
     Values(Box<Values>),
+    Look(Look),
 }
 
 impl EventKind {
@@ -64,6 +65,7 @@ impl EventKind {
             EventKind::Resumed => "resumed",
             EventKind::Playhead => "playhead",
             EventKind::Values(_) => "values",
+            EventKind::Look(_) => "look",
         }
     }
 }
@@ -750,6 +752,17 @@ impl Engine {
             })),
         };
         self.emit(kind, Some(cue), None);
+    }
+
+    /// Record a picture's look as an event (the conformance cases' `look`).
+    pub fn probe_look(&mut self, cue: &str) {
+        let look = self.look(cue).unwrap_or(Look {
+            opacity: f64::NAN,
+            position: (f64::NAN, f64::NAN),
+            scale: (f64::NAN, f64::NAN),
+            rotation: f64::NAN,
+        });
+        self.emit(EventKind::Look(look), Some(cue), None);
     }
 
     // --- scheduling

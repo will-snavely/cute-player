@@ -1,6 +1,6 @@
 //! Runs cute's conformance cases (RUNTIME.md §10) against this engine.
 
-use crate::engine::{Engine, Event, EventKind, MediaInfo, Values};
+use crate::engine::{Engine, Event, EventKind, Look, MediaInfo, Values};
 use crate::show::Show;
 use serde_yaml_ng::{Mapping, Value};
 use std::path::{Path, PathBuf};
@@ -83,6 +83,10 @@ pub fn run_case(case: &Value) -> Result<Vec<Event>, String> {
                     engine.probe(text);
                     Ok(())
                 }
+                "look" => {
+                    engine.probe_look(text);
+                    Ok(())
+                }
                 "playhead" => {
                     for (list, cue) in value.as_mapping().into_iter().flatten() {
                         engine
@@ -151,7 +155,33 @@ fn values_match(expected: &Mapping, v: &Values) -> bool {
         })
 }
 
-/// Whether an event is the one a case expects. For `values` events only the values given are compared.
+/// `{x, y}` against a point: both given, both close.
+fn same_point(expected: &Value, actual: (f64, f64)) -> bool {
+    match (expected.get("x"), expected.get("y")) {
+        (Some(x), Some(y)) => {
+            expected.as_mapping().is_some_and(|m| m.len() == 2)
+                && close(x, actual.0)
+                && close(y, actual.1)
+        }
+        _ => false,
+    }
+}
+
+fn look_match(expected: &Mapping, l: &Look) -> bool {
+    expected
+        .iter()
+        .all(|(k, e)| match k.as_str().unwrap_or("") {
+            "at" | "cue" | "event" => true,
+            "opacity" => close(e, l.opacity),
+            "position" => same_point(e, l.position),
+            "scale" => same_point(e, l.scale),
+            "rotation" => close(e, l.rotation),
+            _ => false,
+        })
+}
+
+/// Whether an event is the one a case expects. For `values` and `look`
+/// events only the values given are compared.
 pub fn matches(expected: &Value, actual: &Event) -> bool {
     let Some(e) = expected.as_mapping() else {
         return false;
@@ -164,6 +194,7 @@ pub fn matches(expected: &Value, actual: &Event) -> bool {
     }
     match &actual.kind {
         EventKind::Values(v) => text("cue") == actual.cue.as_deref() && values_match(e, v),
+        EventKind::Look(l) => text("cue") == actual.cue.as_deref() && look_match(e, l),
         EventKind::Playhead => {
             e.len() == 4
                 && text("list") == actual.list.as_deref()

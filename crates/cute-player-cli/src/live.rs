@@ -98,7 +98,7 @@ fn describe(show: &Show, event: &Event) -> Option<String> {
         EventKind::Playhead => {
             format!("standby  {}", cue.unwrap_or_else(|| "(end of list)".into()))
         }
-        EventKind::Action | EventKind::Values(_) => return None,
+        EventKind::Action | EventKind::Values(_) | EventKind::Look(_) => return None,
     };
     Some(format!("{:>9.3}  {text}", event.at))
 }

@@ -171,7 +171,7 @@ fn a_fade_moves_a_picture() {
         "cute: 1\ncue_lists: [{id: main, cues: [
            {type: image, id: i, file: a.png, opacity: 80, position: {x: 10}, rotation: 5, pre_wait: 1},
            {type: fade, id: f, target: i, duration: 2, curve: linear,
-            opacity: 20, position: {x: 110, y: -50}, scale: 3, rotation: 45, level: -10}]}]",
+            opacity: 20, position: {x: 110, y: -50}, scale: 3, rotation: 45}]}]",
         1.0,
     );
     e.start("i").unwrap();
@@ -189,7 +189,7 @@ fn a_fade_moves_a_picture() {
     assert!(close(half.opacity, 50.0) && close(half.position.0, 60.0));
     assert!(close(half.position.1, -25.0) && close(half.scale.0, 2.0));
     assert!(close(half.rotation, 25.0));
-    assert_eq!(e.values("i"), None, "an image has no sound to fade");
+    assert_eq!(e.values("i"), None, "an image has no sound");
     e.advance(5.0).unwrap();
     let end = e.look("i").unwrap();
     assert_eq!(

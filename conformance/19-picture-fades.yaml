@@ -1,0 +1,51 @@
+name: fades move a picture's look; fade_in/fade_out take its opacity; a disarmed picture is unseen
+media:
+  v.mp4: {length: 10}
+show:
+  cute: 1
+  cue_lists:
+  - id: main
+    cues:
+    - {type: image, id: i, file: a.png, opacity: 80, position: {x: 10}, duration: 8, fade_in: 2, fade_out: 2}
+    - {type: fade, id: f, target: i, duration: 4, curve: linear,
+       position: {x: 110, y: -40}, scale: 3, rotation: 90}
+    - {type: fade, id: r, target: i, duration: 0, mode: relative, opacity: 50, scale: 0.5, rotation: -30}
+    - {type: video, id: v, file: v.mp4, loop: true, armed: false}
+script:
+- {at: 0, start: i}
+- {at: 0, start: v}
+# fade_in: halfway up the s-curve, so half of 80.
+- {at: 1, look: i}
+- {at: 1, look: v}
+- {at: 2, start: f}
+# A quarter of the way, linear.
+- {at: 3, look: i}
+- {at: 4, pause: f}
+# Paused halfway: it holds.
+- {at: 5, look: i}
+- {at: 5, resume: f}
+# Relative: opacity 80 + 50 stops at 100, scale 3 x 0.5, rotation 90 - 30.
+# fade_out: 0.5 s of 2 left, so s_curve(0.25) = 0.15625 of that.
+- {at: 7.5, start: r}
+- {at: 7.5, look: i}
+- {at: 9, stop: v}
+expect:
+- {at: 0, cue: i, event: start}
+- {at: 0, cue: i, event: action}
+- {at: 0, cue: v, event: start}
+- {at: 0, cue: v, event: action}
+- {at: 1, cue: i, event: look, opacity: 40, position: {x: 10, y: 0}, scale: {x: 1, y: 1}, rotation: 0}
+- {at: 1, cue: v, event: look, opacity: 0}
+- {at: 2, cue: f, event: start}
+- {at: 2, cue: f, event: action}
+- {at: 3, cue: i, event: look, opacity: 80, position: {x: 35, y: -10}, scale: {x: 1.5, y: 1.5}, rotation: 22.5}
+- {at: 4, cue: f, event: paused}
+- {at: 5, cue: i, event: look, position: {x: 60, y: -20}, scale: {x: 2, y: 2}, rotation: 45}
+- {at: 5, cue: f, event: resumed}
+- {at: 7, cue: f, event: end}
+- {at: 7.5, cue: r, event: start}
+- {at: 7.5, cue: r, event: action}
+- {at: 7.5, cue: r, event: end}
+- {at: 7.5, cue: i, event: look, opacity: 15.625, scale: {x: 1.5, y: 1.5}, rotation: 60}
+- {at: 8, cue: i, event: end}
+- {at: 9, cue: v, event: stopped}

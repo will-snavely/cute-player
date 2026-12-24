@@ -826,12 +826,13 @@ fn kind_name(kind: &EventKind) -> &'static str {
         EventKind::Resumed => "resumed",
         EventKind::Playhead => "playhead",
         EventKind::Values(_) => "values",
+        EventKind::Look(_) => "look",
     }
 }
 
 fn send_events(app: &AppHandle, events: &[Event]) {
     for e in events {
-        if matches!(e.kind, EventKind::Values(_)) {
+        if matches!(e.kind, EventKind::Values(_) | EventKind::Look(_)) {
             continue;
         }
         let _ = app.emit(
