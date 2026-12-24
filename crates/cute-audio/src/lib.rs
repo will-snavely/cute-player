@@ -5,12 +5,14 @@
 //! - [`mixer`]: the real-time mixer, fed by lock-free queues.
 //! - [`player`]: the audio output ([`AudioOutput`], a cute-engine `CueOutput`) feeding the mixer; routing.
 //! - [`output`]: plays the mixer on a sound device (cpal).
+//! - [`patch`]: where a show's audio devices play on this computer; several interfaces in time.
 //! - [`render`]: the same, without a device, into samples.
 
 pub mod decode;
 pub mod media;
 pub mod mixer;
 pub mod output;
+pub mod patch;
 pub mod player;
 pub mod probe;
 pub mod render;

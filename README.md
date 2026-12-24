@@ -25,7 +25,7 @@ Lighting runs on time but isn't output yet.
 | Path | What |
 |---|---|
 | `crates/cute-engine` | Show loader and cue engine. No audio, no UI: it decides what happens when, and how loud. Also the `Runner`, which hands the engine's events to outputs. |
-| `crates/cute-audio` | Decoding (symphonia), the real-time mixer, device output (cpal), and `AudioOutput`, which plays audio cues (and videos' sound). Also finding and loading a show's media, and reading video lengths. |
+| `crates/cute-audio` | Decoding (symphonia), the real-time mixer, device output (cpal), and `AudioOutput`, which plays audio cues (and videos' sound). Also the device patch and keeping several interfaces in time (`patch`, shared by the app and the command line), finding and loading a show's media, and reading video lengths. |
 | `crates/cute-video` | `VideoOutput`, which plays video and image cues by telling a renderer what to show and when. |
 | `crates/cute-player-cli` | The `cute-player` command. |
 | `app/` | The desktop app (Tauri 2): a React page in `app/src`, its native side in `app/src-tauri`. |
@@ -56,9 +56,10 @@ show.
 - Routing: a cue's matrix and send levels (cute's `outputs`) feed the
   show's logical outputs; the show's `audio.devices` map them to device
   channels, or else the outputs' channels go to the device's in order. The
-  devices are patched onto this computer's interfaces (see the desktop
-  app's device patch); without a patch, the first device plays on the main
-  interface, on the channels the show gives it.
+  devices are patched onto this computer's interfaces (the desktop app's
+  device patch, or the command line's `--device` and `--patch`): by default
+  each plays on the interface of the same name, and if none is connected
+  the first plays on the main interface, on the channels the show gives it.
 - Several interfaces: each gets its own mixer and stream, and a sound plays
   in the mixers its outputs reach. The main interface's clock is the
   show's. Every interface has its own crystal, so the others drift (a few
@@ -67,7 +68,8 @@ show.
   gap, as when it starts, is jumped; drift is trimmed by running it a touch
   faster or slower (at most 0.2%, a few cents: below hearing), which it
   learns. A wobble in a callback's timing is ignored unless it lasts. The
-  Audio menu shows how far each is from the main one.
+  app's Audio menu, and `status` on the command line, show how far each is
+  from the main one.
 
 Not yet: keeping pitch while changing rate (it shifts), resampling better
 than linear, streaming very long files, choosing buffer size or sample
@@ -187,7 +189,7 @@ Needs Rust (via [rustup](https://rustup.rs)).
 
 ```sh
 cargo test                     # unit tests, sample-exact render tests, every conformance case
-cargo run -p cute-player-cli -- check show.yaml     # media present? anything not played yet?
+cargo run -p cute-player-cli -- check show.yaml     # media present? where does it play? anything not played yet?
 cargo run -p cute-player-cli -- run show.yaml       # play live: Enter = GO, 'help' for more
 cargo run -p cute-player-cli -- render show.yaml out.wav --do "0 go main" --do "12.5 stop_all"
 cargo run -p cute-player-cli -- devices
@@ -195,7 +197,22 @@ cargo run -p cute-player-cli -- devices
 
 Fetch media with cute first (`cute media fetch show.yaml`), or point at the
 folder holding it: `check`, `run` and `render` take `--media FOLDER`, which
-finds files the same way as the app's media folder (below).
+finds files the same way as the app's media folder (above).
+
+`check` and `run` patch the show's audio devices as the app does: each plays
+on the connected interface of the same name (a part of the name will do),
+the first found being the main interface, and `check` says where each will
+play and what won't be heard. To change that:
+
+```sh
+cute-player run show.yaml --device "Speakers"             # the main interface
+cute-player run show.yaml --patch desk=Focusrite@3        # desk's lowest channel on Focusrite's 3
+cute-player run show.yaml --patch desk=@1 --patch lobby=off   # desk on the main interface from 1; lobby silent
+cute-player run plain.yaml --patch @3                     # a show with no devices, from channel 3
+```
+
+Devices on other interfaces play there at the same time, kept in time with
+the main one; `status` (while running) shows how far apart they are.
 
 The desktop app also needs Node.js:
 

@@ -7,17 +7,14 @@
 //! `video` (see video.rs).
 
 use crate::video::{self, Shared};
-use cute_audio::mixer::mixer;
-use cute_audio::output::{self, DeviceInfo, Output};
-use cute_audio::sync::{ClockSync, Steer};
-use cute_audio::{
-    AudioOutput, LoadedMedia, MediaFiles, Routing, SlotRoute, engine_for, load_media, show_time,
-};
+use cute_audio::output::{self, Output};
+use cute_audio::patch::{self, Follower};
+use cute_audio::{LoadedMedia, MediaFiles, SlotRoute, engine_for, load_media, show_time};
 use cute_engine::Runner;
 use cute_engine::show::{ContinueMode, Cue, CueKind, Show};
 use cute_engine::{Event, EventKind};
 use cute_video::VideoOutput;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -66,100 +63,13 @@ pub struct Loaded {
     media_folder: Option<PathBuf>,
 }
 
-/// Where the show's audio devices (slots) play on this machine: the main
-/// interface (its clock is the show's), and for each slot whether it plays,
-/// on which interface, and where its lowest channel lands. Chosen in the
-/// window, saved there per show.
-#[derive(Deserialize, Serialize, Clone, Debug, Default)]
-pub struct Patch {
-    /// The main interface's name; None: the system default.
-    pub device: Option<String>,
-    /// Slot id ("" for a show without audio devices) -> how it plays. Slots
-    /// not here keep the default: the first plays on the main interface
-    /// where the show puts it, others don't.
-    #[serde(default)]
-    pub slots: HashMap<String, SlotPatch>,
-}
+/// The device patch (cute-audio's): chosen in the window, saved there per show.
+pub use cute_audio::patch::{Patch, PatchHow};
 
-#[derive(Deserialize, Serialize, Clone, Debug)]
-pub struct SlotPatch {
-    pub play: bool,
-    /// The interface channel the slot's lowest routed channel lands on;
-    /// None: where the show puts it.
-    pub first_channel: Option<u32>,
-    /// Another interface to play on; None: the main one.
-    #[serde(default)]
-    pub device: Option<String>,
-}
-
-/// Where a show's patch came from.
-#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum PatchHow {
-    /// Saved for this show on this machine.
-    Saved,
-    /// A device named in the show is connected.
-    Matched,
-    /// Nothing saved or matched: the app's usual device.
-    Default,
-}
-
-/// The connected device a name means: the one named exactly, else the first
-/// whose name contains it (ignoring case).
-fn find_device(connected: &[DeviceInfo], wanted: &str) -> Option<String> {
-    let wanted = wanted.trim().to_lowercase();
-    if wanted.is_empty() {
-        return None;
-    }
-    connected
-        .iter()
-        .find(|c| c.name.to_lowercase() == wanted)
-        .or_else(|| {
-            connected
-                .iter()
-                .find(|c| c.name.to_lowercase().contains(&wanted))
-        })
-        .map(|c| c.name.clone())
-}
-
-/// A patch for a show opened without one: each of the show's audio devices
-/// whose name matches a connected device (exactly, else in part) plays on
-/// it, the first of them being the main interface; the others are silent.
-/// If none match, the first plays on `fallback`.
+/// A patch for a show opened without one: by the names of the devices
+/// connected now (see `cute_audio::patch::auto_patch`).
 pub fn auto_patch(show: &Show, fallback: Option<String>) -> (Patch, PatchHow) {
-    let connected = output::devices().unwrap_or_default();
-    let mut main: Option<String> = None;
-    let mut slots = HashMap::new();
-    for d in &show.audio.devices {
-        let found = find_device(&connected, &d.name);
-        if main.is_none() {
-            main = found.clone();
-        }
-        slots.insert(
-            d.id.clone(),
-            SlotPatch {
-                play: found.is_some(),
-                first_channel: None,
-                device: found.filter(|f| Some(f) != main.as_ref()),
-            },
-        );
-    }
-    match main {
-        Some(main) => (
-            Patch {
-                device: Some(main),
-                slots,
-            },
-            PatchHow::Matched,
-        ),
-        None => (
-            Patch {
-                device: fallback,
-                slots: HashMap::new(),
-            },
-            PatchHow::Default,
-        ),
-    }
+    patch::auto_patch(show, &output::devices().unwrap_or_default(), fallback)
 }
 
 /// The patch as the window shows it.
@@ -363,11 +273,6 @@ struct FollowerView {
 }
 
 /// Another interface, kept in time with the main one.
-struct Follower {
-    output: Output,
-    sync: ClockSync,
-}
-
 struct Live {
     runner: Runner,
     output: Output,
@@ -421,21 +326,7 @@ fn run(app: AppHandle, shared: Shared, rx: Receiver<Command>) {
 
 /// Keep the other interfaces in time with the main one.
 fn steer(live: &mut Live) {
-    let Some(main) = live.output.heard_offset() else {
-        return;
-    };
-    let now = output::steady_now();
-    for f in &mut live.followers {
-        let Some(offset) = f.output.heard_offset() else {
-            continue;
-        };
-        // Heard clock = now - offset, so the follower is ahead by main - offset.
-        match f.sync.update(now, main - offset) {
-            Steer::Jump(frames) => f.output.control.jump(frames),
-            Steer::Speed(speed) => f.output.control.set_speed(speed),
-            Steer::Nothing => {}
-        }
-    }
+    patch::steer(&live.output, &mut live.followers);
 }
 
 fn handle(app: &AppHandle, shared: &Shared, live: &mut Option<Live>, command: Command) {
@@ -523,37 +414,6 @@ fn set_patch(
     Ok(view)
 }
 
-/// A mixer playing on the device named like `name` (None: the default).
-fn attempt_output(name: Option<&str>) -> Result<(Output, MixerQueues), String> {
-    let (dev, rate, channels) = output::open_device(name)?;
-    let (mix, commands, garbage) = mixer(rate, channels);
-    let out = output::start(dev, mix)?;
-    Ok((out, (commands, garbage)))
-}
-
-/// The mixer playing on a device: the named one, else (with a warning) the default.
-fn start_output(device: Option<&str>) -> Result<(Output, MixerQueues, Option<String>), String> {
-    let attempt = attempt_output;
-    match attempt(device) {
-        Ok((out, queues)) => Ok((out, queues, None)),
-        Err(e) if device.is_some() => {
-            let (out, queues) = attempt(None)?;
-            let warning = format!(
-                "Couldn't play on {:?} ({e}): using the default device, {}.",
-                device.unwrap_or_default(),
-                out.name
-            );
-            Ok((out, queues, Some(warning)))
-        }
-        Err(e) => Err(e),
-    }
-}
-
-type MixerQueues = (
-    rtrb::Producer<cute_audio::mixer::Command>,
-    rtrb::Consumer<cute_audio::mixer::Garbage>,
-);
-
 fn open(
     app: &AppHandle,
     shared: &Shared,
@@ -573,80 +433,11 @@ fn open(
         .first()
         .map(|l| l.id.clone())
         .ok_or("the show has no cue lists")?;
-    let (output, (commands, garbage), device_warning) = start_output(patch.device.as_deref())?;
-    let (rate, channels) = (output.rate, output.channels);
     let devices = output::devices().unwrap_or_default();
-    let mut warnings: Vec<String> = device_warning.into_iter().collect();
-    // The other interfaces, opened as the show's devices ask for them, in the show's order.
-    let mut others: Vec<(Output, MixerQueues)> = Vec::new();
-    let mut failed: Vec<String> = Vec::new();
-    let mut routes: HashMap<String, SlotRoute> = HashMap::new();
-    for slot in cute_audio::slots(&show) {
-        let Some(s) = patch.slots.get(&slot.id) else {
-            continue;
-        };
-        let label = if slot.id.is_empty() {
-            "The show's outputs".to_string()
-        } else {
-            format!("Device {:?}", slot.id)
-        };
-        let interface = match &s.device {
-            None => Some(0),
-            Some(_) if !s.play => Some(0),
-            Some(wanted) => match find_device(&devices, wanted) {
-                Some(name) if name == output.name => Some(0),
-                Some(name) => {
-                    if let Some(i) = others.iter().position(|(o, _)| o.name == name) {
-                        Some(i + 1)
-                    } else if failed.contains(&name) {
-                        None
-                    } else {
-                        match attempt_output(Some(&name)) {
-                            Ok(opened) => {
-                                others.push(opened);
-                                Some(others.len())
-                            }
-                            Err(e) => {
-                                warnings.push(format!("Couldn't play on {name:?}: {e}"));
-                                failed.push(name);
-                                None
-                            }
-                        }
-                    }
-                }
-                None => {
-                    warnings.push(format!(
-                        "{label} plays on {wanted:?}, which isn't connected: it won't be heard"
-                    ));
-                    None
-                }
-            },
-        };
-        routes.insert(
-            slot.id.clone(),
-            SlotRoute {
-                play: s.play && interface.is_some(),
-                first_channel: s.first_channel,
-                interface: interface.unwrap_or(0),
-            },
-        );
-    }
-    let several = !others.is_empty();
-    let on = |name: &str, list: Vec<String>| -> Vec<String> {
-        if several {
-            list.into_iter().map(|w| format!("{name}: {w}")).collect()
-        } else {
-            list
-        }
-    };
-    let (routing, route_warnings) = Routing::patched_on(&show, channels, &routes, 0);
-    warnings.extend(on(&output.name, route_warnings));
-    let mut lanes = Vec::new();
-    for (i, (o, _)) in others.iter().enumerate() {
-        let (r, w) = Routing::patched_on(&show, o.channels, &routes, i + 1);
-        warnings.extend(on(&o.name, w));
-        lanes.push(r);
-    }
+    let interfaces = patch::open(&show, &patch, &devices)?;
+    let (rate, channels) = (interfaces.main.rate, interfaces.main.channels);
+    let mut warnings = interfaces.warnings.clone();
+    let routes = &interfaces.routes;
     let connected: Vec<String> = devices.iter().map(|d| d.name.to_lowercase()).collect();
     let patch_view = PatchView {
         device: patch.device.clone(),
@@ -681,11 +472,11 @@ fn open(
         title: show.title.clone(),
         path: path.display().to_string(),
         media_folder: media_folder.map(|f| f.display().to_string()),
-        device: output.name.clone(),
+        device: interfaces.main.name.clone(),
         rate,
         channels,
-        interfaces: std::iter::once(&output)
-            .chain(others.iter().map(|(o, _)| o))
+        interfaces: interfaces
+            .all()
             .map(|o| InterfaceView {
                 name: o.name.clone(),
                 rate: o.rate,
@@ -739,15 +530,7 @@ fn open(
         Some(output)
     };
     let engine = engine_for(show, &media).map_err(|e| e.to_string())?;
-    let mut audio = AudioOutput::new(media.clips.clone(), routing, rate, commands, garbage);
-    let mut followers = Vec::new();
-    for ((o, (commands, garbage)), r) in others.into_iter().zip(lanes) {
-        audio = audio.with_mixer(r, o.rate, commands, garbage);
-        followers.push(Follower {
-            sync: ClockSync::new(o.rate),
-            output: o,
-        });
-    }
+    let (audio, output, followers) = interfaces.play(media.clips.clone());
     let mut runner = Runner::new(engine).with(Box::new(audio));
     if let Some(output) = pictures {
         let setup = output.setup().clone();

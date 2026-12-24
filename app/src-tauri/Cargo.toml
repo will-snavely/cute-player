@@ -17,7 +17,7 @@ tauri-build = { version = "2.8", features = [] }
 
 [dependencies]
 cute-engine.workspace = true
-cute-audio = { path = "../../crates/cute-audio" }
+cute-audio = { path = "../../crates/cute-audio", features = ["serde"] }
 cute-video = { path = "../../crates/cute-video" }
 # protocol-asset: display windows load the show's pictures (each file allowed as the show opens).
 tauri = { version = "2", features = ["protocol-asset"] }

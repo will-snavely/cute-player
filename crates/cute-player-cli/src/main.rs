@@ -7,6 +7,7 @@
 //!     cute-player conformance <folder>   run cute's conformance cases
 
 mod live;
+mod patching;
 
 use cute_engine::conformance::{case_files, check_file};
 use cute_engine::show::{CueKind, Trigger};
@@ -14,8 +15,10 @@ use std::path::Path;
 use std::process::ExitCode;
 
 const USAGE: &str = "usage:
-  cute-player check <show.yaml>        load a show and report what it needs
-  cute-player run <show.yaml> [--device NAME] [--lookahead SECONDS]
+  cute-player check <show.yaml> [PATCH]
+                                       load a show and report what it needs,
+                                       and where its sound will play
+  cute-player run <show.yaml> [PATCH] [--lookahead SECONDS]
                                        play it live (Enter = GO; type 'help')
   cute-player render <show.yaml> <out.wav> [--do \"TIME ACTION [ID]\"]...
                     [--rate HZ] [--channels N] [--length SECONDS]
@@ -27,7 +30,10 @@ const USAGE: &str = "usage:
 
   check, run and render take --media FOLDER: the folder holding the show's
   media (it stands for the show's media_dir; files not found there are looked
-  for beside the show).";
+  for beside the show).
+
+  PATCH: where the show's audio devices play (several interfaces play in
+  time, following the main one):";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -45,7 +51,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         _ => {
-            eprintln!("{USAGE}");
+            eprintln!("{USAGE}\n{}", patching::HELP);
             ExitCode::from(2)
         }
     }
@@ -92,6 +98,24 @@ fn check(path: &Path, options: &[&str]) -> ExitCode {
                     println!("  MISSING {}: {file}", cue.label());
                 }
             }
+        }
+    }
+
+    // Where the sound goes on this computer (§8: every device the show routes to).
+    let patched = live::options(options).and_then(|opts| {
+        let connected = cute_audio::output::devices().unwrap_or_default();
+        let (patch, how) = patching::from_options(&show, &opts, &connected)?;
+        Ok(patching::describe(&show, &patch, how, &connected))
+    });
+    match patched {
+        Ok(lines) => {
+            for line in lines {
+                println!("{line}");
+            }
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(2);
         }
     }
 

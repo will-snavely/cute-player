@@ -1,11 +1,10 @@
 //! `run`, `render` and `devices`: playing shows out loud.
 
-use cute_audio::mixer::mixer;
-use cute_audio::output;
+use crate::patching;
+use cute_audio::output::{self, Output};
+use cute_audio::patch::{self, Follower};
 use cute_audio::render::{Action, render as render_show};
-use cute_audio::{
-    AudioOutput, LoadedMedia, MediaFiles, Routing, engine_for, load_media, show_time, write_wav,
-};
+use cute_audio::{LoadedMedia, MediaFiles, engine_for, load_media, show_time, write_wav};
 use cute_engine::Runner;
 use cute_engine::show::Show;
 use cute_engine::{Event, EventKind};
@@ -17,7 +16,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 /// `--name value` options; repeated names keep every value.
-fn options(args: &[&str]) -> Result<HashMap<String, Vec<String>>, String> {
+pub fn options(args: &[&str]) -> Result<HashMap<String, Vec<String>>, String> {
     let mut found: HashMap<String, Vec<String>> = HashMap::new();
     let mut i = 0;
     while i < args.len() {
@@ -184,7 +183,44 @@ const HELP: &str = "  Enter / go [list]   GO (on the first list, or the one name
   stop <cue|list>     stop it         stop       stop all (twice: at once)
   pause <cue|list>    pause it        resume <cue|list>
   standby <cue>       put the playhead on a cue
+  status              what's running, and how the interfaces keep time
   q                   quit";
+
+/// What's running, and each other interface's timing against the main one.
+fn print_status(show: &Show, runner: &Runner, out: &Output, followers: &[Follower]) {
+    let status = runner.engine.status();
+    if status.is_empty() {
+        println!("  nothing running");
+    }
+    for s in status {
+        let length = s.duration.map_or(String::new(), |d| format!(" of {d:.1}"));
+        let state = if s.paused {
+            " (paused)"
+        } else if !s.acting {
+            " (waiting)"
+        } else {
+            ""
+        };
+        println!(
+            "  {:>7.1}{length} s  {}{state}",
+            s.elapsed,
+            label(show, &s.cue)
+        );
+    }
+    println!("  main interface: {}", out.name);
+    for f in followers {
+        match f.sync.gap() {
+            Some(gap) => println!(
+                "  {}: {:+.2} ms from the main interface, trimmed {:+.0} ppm, {} jump(s)",
+                f.output.name,
+                gap * 1000.0,
+                (f.sync.speed() - 1.0) * 1e6,
+                f.sync.jumps()
+            ),
+            None => println!("  {}: measuring...", f.output.name),
+        }
+    }
+}
 
 pub fn run(path: &Path, args: &[&str]) -> ExitCode {
     let result = (|| -> Result<(), String> {
@@ -195,35 +231,35 @@ pub fn run(path: &Path, args: &[&str]) -> ExitCode {
             .first()
             .map(|l| l.id.clone())
             .ok_or("the show has no cue lists")?;
-        let (device, rate, channels) = output::open_device(
-            opts.get("device")
-                .and_then(|v| v.last())
-                .map(String::as_str),
-        )
-        .map_err(|e| format!("{e} (see `cute-player devices`)"))?;
-        let (routing, warnings) = Routing::for_show(&show, channels);
-        for w in &warnings {
+        let connected = output::devices().unwrap_or_default();
+        let (patch, how) = patching::from_options(&show, &opts, &connected)?;
+        for line in patching::describe(&show, &patch, how, &connected) {
+            println!("{line}");
+        }
+        let interfaces = patch::open(&show, &patch, &connected)
+            .map_err(|e| format!("{e} (see `cute-player devices`)"))?;
+        for w in &interfaces.warnings {
             println!("  warning: {w}");
         }
         let shown = show.clone();
         let engine = engine_for(show, &media).map_err(|e| e.to_string())?;
-        let (mix, commands, garbage) = mixer(rate, channels);
-        let mut runner = Runner::new(engine).with(Box::new(AudioOutput::new(
-            media.clips,
-            routing,
-            rate,
-            commands,
-            garbage,
-        )));
+        let (audio, out, mut followers) = interfaces.play(media.clips);
+        let mut runner = Runner::new(engine).with(Box::new(audio));
         for line in runner.unplayed() {
             println!("  note: {line}");
         }
         let lookahead = number(&opts, "lookahead")?.unwrap_or(0.05);
-        let out = output::start(device, mix)?;
         println!(
-            "Playing on {} ({} ch, {} Hz). Type 'help' for commands.",
+            "Playing on {} ({} ch, {} Hz).",
             out.name, out.channels, out.rate
         );
+        for f in &followers {
+            println!(
+                "  and on {} ({} ch, {} Hz), kept in time with it.",
+                f.output.name, f.output.channels, f.output.rate
+            );
+        }
+        println!("Type 'help' for commands.");
         let standby = runner
             .engine
             .playhead(&first_list)
@@ -242,6 +278,7 @@ pub fn run(path: &Path, args: &[&str]) -> ExitCode {
 
         let mut input_open = true;
         loop {
+            patch::steer(&out, &mut followers);
             let now = show_time(out.frame(), out.rate, lookahead);
             for event in runner.advance(now).map_err(|e| e.to_string())? {
                 if let Some(line) = describe(&shown, &event) {
@@ -267,6 +304,10 @@ pub fn run(path: &Path, args: &[&str]) -> ExitCode {
                         ["pause", id] => engine.pause(id),
                         ["resume", id] => engine.resume(id),
                         ["standby", id] => engine.set_playhead(&first_list, Some(id)),
+                        ["status"] => {
+                            print_status(&shown, &runner, &out, &followers);
+                            Ok(())
+                        }
                         ["q"] | ["quit"] => return Ok(()),
                         ["help"] => {
                             println!("{HELP}");
