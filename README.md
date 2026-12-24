@@ -72,8 +72,8 @@ video's sound.
   matches a monitor's (as the system names it, e.g. `\\.\DISPLAY2` on
   Windows; a part of the name will do) fills that monitor; others open as
   ordinary windows, as previews. A show with video cues and no displays (or
-  no stages) gets a preview window of a 1920×1080 stage. **Displays** in the
-  top bar reopens closed windows.
+  no stages) gets a preview window of a 1920×1080 stage. **Video → Show
+  display windows** reopens closed windows.
 - A display window draws its `region` of its stage. Cues are placed as
   cute's format says: `layer` (then later on top), `opacity`, `fit`,
   `position`, `scale`, `rotation`.
@@ -102,16 +102,19 @@ Open a show (or drop it on the window), and run it:
 
 - **Space** GO · **Esc** stop all (twice: at once) · **↑ ↓** move standby ·
   click a cue to stand it by · **Ctrl+O** open.
+- The menus: **Show** (open, recent shows, reload, close), **Media** (the
+  media folder), **Audio** (the output device) and **Video** (display
+  windows). Space and Esc keep working while a menu is open.
 - Running cues show elapsed and remaining time; each can be paused or
   stopped. Problems found while loading (missing outputs, cues that aren't
   played yet) are listed before the show starts.
-- **Output device:** the **Output** menu in the top bar lists the sound
+- **Output device:** the **Audio** menu lists the sound
   outputs (System default follows the system's choice). Changing it moves
   the open show to that device, keeping each list's standby cue; it's locked
   while cues run. The choice is remembered; if that device isn't connected
   when a show opens, the default plays instead and the app says so.
 - **Media folder:** if a show's media files aren't beside it, the app asks for
-  the folder that holds them (or use **Media folder…** in the top bar). The
+  the folder that holds them (or use **Media → Choose media folder…**). The
   folder stands for the show's `media_dir`, as in cute's editor: a cue's
   `media/door.wav` is found as `door.wav` in it, then as `media/door.wav`,
   then by file name alone; anything not there is looked for beside the

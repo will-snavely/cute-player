@@ -14,9 +14,28 @@ import {
   type ShowView,
   type Status,
 } from "./api";
+import { Menu, MenuBar, MenuItem, MenuNote, MenuSeparator } from "./Menu";
 
 const FOLDERS_KEY = "cute-player.media-folders";
 const DEVICE_KEY = "cute-player.device";
+const RECENT_KEY = "cute-player.recent";
+const RECENT_MAX = 6;
+
+/** Shows opened lately, newest first. */
+function recentShows(): string[] {
+  try {
+    const list = JSON.parse(localStorage.getItem(RECENT_KEY) ?? "[]") as unknown;
+    return Array.isArray(list) ? list.filter((p): p is string => typeof p === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function rememberRecent(path: string): string[] {
+  const list = [path, ...recentShows().filter((p) => p !== path)].slice(0, RECENT_MAX);
+  localStorage.setItem(RECENT_KEY, JSON.stringify(list));
+  return list;
+}
 
 /** Show file -> the media folder last used with it. */
 function mediaFolders(): Record<string, string> {
@@ -85,6 +104,7 @@ export default function App() {
   const deviceRef = useRef(device);
   deviceRef.current = device;
   const [switching, setSwitching] = useState(false);
+  const [recent, setRecent] = useState<string[]>(recentShows);
   const noticeId = useRef(0);
   const showRef = useRef<ShowView | null>(null);
   showRef.current = show;
@@ -137,6 +157,7 @@ export default function App() {
           view = await player.open(path, null, deviceRef.current);
         }
         rememberMediaFolder(path, view.media_folder);
+        setRecent(rememberRecent(path));
         setShow(view);
         setListId(view.lists[0]?.id ?? null);
         setStatus(null);
@@ -195,6 +216,24 @@ export default function App() {
     },
     [load],
   );
+
+  const closeShow = useCallback(async () => {
+    try {
+      await player.close();
+      setShow(null);
+      setStatus(null);
+      setLog([]);
+    } catch (e) {
+      notify(errorText(e));
+    }
+  }, [notify]);
+
+  const showDisplays = useCallback(() => {
+    void player
+      .showDisplays()
+      .then((warnings) => warnings.forEach(notify))
+      .catch((e) => notify(errorText(e)));
+  }, [notify]);
 
   const chooseFile = useCallback(async () => {
     const path = await openDialog({
@@ -280,83 +319,126 @@ export default function App() {
         <h1>
           <img className="logo" src="./logo-64.png" alt="" /> cute player
         </h1>
-        <button onClick={chooseFile} disabled={opening !== null} title="Open a show (Ctrl+O)">
-          Open show…
-        </button>
+        <MenuBar>
+          <Menu name="Show">
+            <MenuItem onSelect={() => void chooseFile()} disabled={opening !== null} shortcut="Ctrl+O">
+              Open show…
+            </MenuItem>
+            {recent.length > 0 && (
+              <>
+                <MenuSeparator />
+                <MenuNote heading>Recent</MenuNote>
+                {recent.map((p) => (
+                  <MenuItem key={p} onSelect={() => void load(p)} disabled={opening !== null} title={p}>
+                    {baseName(p)} <span className="muted">{baseName(folderOf(p))}</span>
+                  </MenuItem>
+                ))}
+              </>
+            )}
+            <MenuSeparator />
+            <MenuItem
+              onSelect={() => show && void load(show.path, show.media_folder)}
+              disabled={!show || opening !== null || anythingRunning}
+              title={anythingRunning ? "Stop the show first" : "Read the show file and its media again"}
+            >
+              Reload show
+            </MenuItem>
+            <MenuItem
+              onSelect={() => void closeShow()}
+              disabled={!show || anythingRunning}
+              title={anythingRunning ? "Stop the show first" : undefined}
+            >
+              Close show
+            </MenuItem>
+          </Menu>
+
+          <Menu name="Media">
+            <MenuNote>
+              {!show
+                ? "No show open."
+                : show.media_folder
+                  ? `Media folder: ${show.media_folder}`
+                  : `Media beside the show (${folderOf(show.path)})`}
+            </MenuNote>
+            <MenuSeparator />
+            <MenuItem
+              onSelect={() => show && void chooseMediaFolder(show.path, show.media_folder)}
+              disabled={!show || opening !== null || anythingRunning}
+            >
+              Choose media folder…
+            </MenuItem>
+            <MenuItem
+              onSelect={() => show && void load(show.path, null)}
+              disabled={!show?.media_folder || opening !== null || anythingRunning}
+            >
+              Use media beside the show
+            </MenuItem>
+            {anythingRunning && <MenuNote>Stop the show to change its media: that reloads it.</MenuNote>}
+          </Menu>
+
+          <Menu name="Audio" onOpen={refreshDevices}>
+            <MenuNote heading>Output device</MenuNote>
+            {(() => {
+              const locked = anythingRunning || switching || opening !== null;
+              return (
+                <>
+                  <MenuItem checked={device === null} disabled={locked} onSelect={() => void chooseDevice(null)}>
+                    System default{defaultDevice ? ` (${defaultDevice.name})` : ""}
+                  </MenuItem>
+                  {devices.map((d) => (
+                    <MenuItem
+                      key={d.name}
+                      checked={device === d.name}
+                      disabled={locked}
+                      onSelect={() => void chooseDevice(d.name)}
+                      shortcut={`${d.channels} ch · ${d.rate / 1000} kHz`}
+                    >
+                      {d.name}
+                    </MenuItem>
+                  ))}
+                  {device && !devices.some((d) => d.name === device) && (
+                    <MenuItem checked disabled onSelect={() => {}}>
+                      {device} (not connected)
+                    </MenuItem>
+                  )}
+                </>
+              );
+            })()}
+            {anythingRunning && <MenuNote>Stop the show to change device.</MenuNote>}
+            {show && (
+              <>
+                <MenuSeparator />
+                <MenuNote>
+                  Playing on {show.device} · {show.channels} ch · {show.rate} Hz
+                </MenuNote>
+              </>
+            )}
+          </Menu>
+
+          <Menu name="Video">
+            <MenuItem onSelect={showDisplays} disabled={!show || show.displays === 0}>
+              Show display windows
+            </MenuItem>
+            <MenuNote>
+              {!show
+                ? "No show open."
+                : show.displays === 0
+                  ? "This show has no video or image cues."
+                  : `${show.displays} display${show.displays === 1 ? "" : "s"}. Reopens any window that was closed.`}
+            </MenuNote>
+          </Menu>
+        </MenuBar>
         {show && (
-          <div className="showinfo">
+          <div className="showinfo" title={show.path}>
             <strong>{show.title || baseName(show.path)}</strong>
             <span className="muted">
-              {show.device} · {show.channels} ch · {show.rate} Hz
+              {show.device}
+              {show.media_folder ? ` · media: ${baseName(show.media_folder)}` : ""}
+              {show.displays > 0 ? ` · ${show.displays} display${show.displays === 1 ? "" : "s"}` : ""}
             </span>
           </div>
-        )}
-        {show && (
-          <div className="mediainfo">
-            <span className="muted">Media</span>
-            <span className="mediapath" title={show.media_folder ?? folderOf(show.path)}>
-              {show.media_folder ? baseName(show.media_folder) : "beside the show"}
-            </span>
-            <button
-              onClick={() => chooseMediaFolder(show.path, show.media_folder)}
-              disabled={opening !== null || anythingRunning}
-              title={
-                anythingRunning
-                  ? "Stop the show first: changing the media folder reloads it"
-                  : "Choose the folder holding the show's media (reloads the show)"
-              }
-            >
-              Media folder…
-            </button>
-            {show.media_folder && (
-              <button
-                className="quiet"
-                onClick={() => load(show.path, null)}
-                disabled={opening !== null || anythingRunning}
-                title="Look for media beside the show again"
-              >
-                ×
-              </button>
-            )}
-          </div>
-        )}
-        {show && show.displays > 0 && (
-          <button
-            onClick={() => {
-              void player
-                .showDisplays()
-                .then((warnings) => warnings.forEach(notify))
-                .catch((e) => notify(errorText(e)));
-            }}
-            title="Open the video display windows again (if any were closed)"
-          >
-            Displays ({show.displays})
-          </button>
         )}
         <div className="spacer" />
-        <label className="deviceinfo" title={anythingRunning ? "Stop the show first to change device" : "Output device"}>
-          <span className="muted">Output</span>
-          <select
-            value={device ?? ""}
-            disabled={anythingRunning || switching || opening !== null}
-            onMouseDown={refreshDevices}
-            onFocus={refreshDevices}
-            onChange={(e) => {
-              e.currentTarget.blur(); // give Space back to GO
-              void chooseDevice(e.currentTarget.value || null);
-            }}
-          >
-            <option value="">System default{defaultDevice ? ` (${defaultDevice.name})` : ""}</option>
-            {devices.map((d) => (
-              <option key={d.name} value={d.name}>
-                {d.name} · {d.channels} ch · {d.rate / 1000} kHz
-              </option>
-            ))}
-            {device && !devices.some((d) => d.name === device) && (
-              <option value={device}>{device} (not connected)</option>
-            )}
-          </select>
-        </label>
         {status && <div className="showclock">{clock(status.now)}</div>}
       </header>
 

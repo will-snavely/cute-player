@@ -90,42 +90,92 @@ button.primary {
 .spacer {
   flex: 1;
 }
-.mediainfo {
+/* The menu bar. */
+.menubar {
   display: flex;
   align-items: center;
-  gap: 0.4rem;
-  padding-left: 1rem;
-  border-left: 1px solid var(--line);
-  min-width: 0;
-  flex-shrink: 1;
+  gap: 0.1rem;
 }
-.mediapath {
-  max-width: 10rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.menu {
+  position: relative;
 }
-.deviceinfo {
-  display: flex;
-  align-items: center;
-  gap: 0.4rem;
+.menu-title {
+  background: transparent;
+  border-color: transparent;
+  padding: 0.3rem 0.65rem;
 }
-.deviceinfo {
-  min-width: 0;
-  flex-shrink: 1;
+.menu-title:hover:not(:disabled),
+.menu.open .menu-title {
+  background: var(--panel-2);
+  border-color: var(--line);
 }
-.deviceinfo select {
-  font: inherit;
-  color: var(--text);
+.menu-items {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 50;
+  min-width: 15rem;
+  max-width: 28rem;
+  padding: 0.3rem;
   background: var(--panel-2);
   border: 1px solid var(--line);
-  border-radius: 6px;
-  padding: 0.3rem 0.5rem;
-  width: 18rem;
-  min-width: 8rem;
-  max-width: 100%;
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  display: flex;
+  flex-direction: column;
+}
+.menu-item {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: none;
+  border-radius: 5px;
+  padding: 0.35rem 0.6rem;
+  white-space: nowrap;
+}
+.menu-item:hover:not(:disabled) {
+  background: var(--accent);
+  color: #0b1220;
+}
+.menu-item:hover:not(:disabled) .muted,
+.menu-item:hover:not(:disabled) .menu-shortcut {
+  color: #0b1220;
+}
+.menu-check {
+  width: 1rem;
+  flex-shrink: 0;
+}
+.menu-label {
+  flex: 1;
+  overflow: hidden;
   text-overflow: ellipsis;
 }
+.menu-shortcut {
+  color: var(--muted);
+  font-size: 0.85em;
+  padding-left: 1rem;
+}
+.menu-separator {
+  height: 1px;
+  margin: 0.3rem 0.2rem;
+  background: var(--line);
+}
+.menu-note {
+  padding: 0.3rem 0.6rem;
+  color: var(--muted);
+  font-size: 0.85em;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.menu-note.heading {
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  font-size: 0.75em;
+}
+
 .topbar button,
 .topbar h1,
 .topbar .muted,
@@ -141,9 +191,6 @@ button.primary {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.deviceinfo select:disabled {
-  opacity: 0.5;
 }
 button.quiet {
   background: transparent;
