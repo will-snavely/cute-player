@@ -54,12 +54,15 @@ show.
   lock-free queues and hands back what it's done with. Level and rate
   changes glide to their targets, so they never click.
 - Routing: a cue's matrix and send levels (cute's `outputs`) feed the
-  show's logical outputs; the show's first `audio.devices` entry maps them to
-  device channels, or else the outputs' channels go to the device's in order.
+  show's logical outputs; the show's `audio.devices` map them to device
+  channels, or else the outputs' channels go to the device's in order. The
+  devices are patched onto the one interface the player plays on (see the
+  desktop app's device patch); without a patch, the first device plays,
+  on the channels the show gives it.
 
 Not yet: keeping pitch while changing rate (it shifts), resampling better
-than linear, streaming very long files, sending outputs to more than one
-device at once, choosing buffer size or sample rate.
+than linear, streaming very long files, playing on more than one interface
+at once, choosing buffer size or sample rate.
 
 Planned: MIDI/OSC/timecode triggers, lighting (Art-Net, sACN, USB DMX).
 
@@ -103,16 +106,26 @@ Open a show (or drop it on the window), and run it:
 - **Space** GO · **Esc** stop all (twice: at once) · **↑ ↓** move standby ·
   click a cue to stand it by · **Ctrl+O** open.
 - The menus: **Show** (open, recent shows, reload, close), **Media** (the
-  media folder), **Audio** (the output device) and **Video** (display
+  media folder), **Audio** (the device patch and interface) and **Video** (display
   windows). Space and Esc keep working while a menu is open.
 - Running cues show elapsed and remaining time; each can be paused or
   stopped. Problems found while loading (missing outputs, cues that aren't
   played yet) are listed before the show starts.
-- **Output device:** the **Audio** menu lists the sound
-  outputs (System default follows the system's choice). Changing it moves
-  the open show to that device, keeping each list's standby cue; it's locked
-  while cues run. The choice is remembered; if that device isn't connected
-  when a show opens, the default plays instead and the app says so.
+- **Device patch:** a show names the devices it was made for
+  (`audio.devices`, each with the `name` its computer gave it); this computer
+  may have others. **Audio → Device patch…** chooses the interface the show
+  plays on and, for each of the show's devices, whether it plays and the
+  interface channel its lowest channel lands on (its channels keep their
+  spacing). So a show made for channels 3–4 of a Focusrite can play on 1–2
+  of a laptop's speakers. Two devices on the same channels, or channels the
+  interface hasn't got, are shown in the dialog and listed before the show.
+  Changes apply to the open show, keeping each list's standby cue; they're
+  locked while cues run.
+- With no saved patch, a show device whose name matches a connected
+  interface's (a part of the name will do) plays on it; else the first
+  device plays on the interface chosen in **Audio** (System default follows
+  the system's choice). If the show names a device that isn't connected, the
+  patch dialog opens. The patch is remembered for each show.
 - **Media folder:** if a show's media files aren't beside it, the app asks for
   the folder that holds them (or use **Media → Choose media folder…**). The
   folder stands for the show's `media_dir`, as in cute's editor: a cue's

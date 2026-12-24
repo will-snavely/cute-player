@@ -10,13 +10,13 @@ use crate::video::{self, Shared};
 use cute_audio::mixer::mixer;
 use cute_audio::output::{self, Output};
 use cute_audio::{
-    AudioOutput, LoadedMedia, MediaFiles, Routing, engine_for, load_media, show_time,
+    AudioOutput, LoadedMedia, MediaFiles, Routing, SlotRoute, engine_for, load_media, show_time,
 };
 use cute_engine::Runner;
 use cute_engine::show::{ContinueMode, Cue, CueKind, Show};
 use cute_engine::{Event, EventKind};
 use cute_video::VideoOutput;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -32,13 +32,14 @@ pub enum Command {
     /// Swap in a loaded show: the old one stops only once this one is ready.
     Open {
         loaded: Box<Loaded>,
-        device: Option<String>,
+        patch: Patch,
+        how: PatchHow,
         reply: Sender<Result<ShowView, String>>,
     },
     Close,
-    /// Play the open show on another device (None: the system default). Not while cues run.
-    SetDevice {
-        device: Option<String>,
+    /// Play the open show with another device patch. Not while cues run.
+    SetPatch {
+        patch: Patch,
         reply: Sender<Result<ShowView, String>>,
     },
     /// GO on a list (the first if none).
@@ -64,6 +65,124 @@ pub struct Loaded {
     media_folder: Option<PathBuf>,
 }
 
+/// Where the show's audio devices (slots) play on this machine: one
+/// interface for now, and for each slot whether it plays and where its
+/// channel 1 lands. Chosen in the window, saved there per show.
+#[derive(Deserialize, Serialize, Clone, Debug, Default)]
+pub struct Patch {
+    /// The interface's name; None: the system default.
+    pub device: Option<String>,
+    /// Slot id ("" for a show without audio devices) -> how it plays. Slots
+    /// not here keep the default: the first plays from channel 1, others don't.
+    #[serde(default)]
+    pub slots: HashMap<String, SlotPatch>,
+}
+
+#[derive(Deserialize, Serialize, Clone, Copy, Debug)]
+pub struct SlotPatch {
+    pub play: bool,
+    /// The interface channel the slot's lowest routed channel lands on;
+    /// None: where the show puts it.
+    pub first_channel: Option<u32>,
+}
+
+/// Where a show's patch came from.
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PatchHow {
+    /// Saved for this show on this machine.
+    Saved,
+    /// A device named in the show is connected.
+    Matched,
+    /// Nothing saved or matched: the app's usual device.
+    Default,
+}
+
+/// A patch for a show opened without one: the first of the show's audio
+/// devices whose name matches a connected device (exactly, else in part),
+/// or else `fallback`.
+pub fn auto_patch(show: &Show, fallback: Option<String>) -> (Patch, PatchHow) {
+    let connected: Vec<String> = output::devices()
+        .map(|list| list.into_iter().map(|d| d.name).collect())
+        .unwrap_or_default();
+    for (index, d) in show.audio.devices.iter().enumerate() {
+        let wanted = d.name.trim().to_lowercase();
+        if wanted.is_empty() {
+            continue;
+        }
+        let found = connected
+            .iter()
+            .find(|c| c.to_lowercase() == wanted)
+            .or_else(|| {
+                connected
+                    .iter()
+                    .find(|c| c.to_lowercase().contains(&wanted))
+            });
+        if let Some(name) = found {
+            let mut slots = HashMap::new();
+            // The matched device's slot plays; the others keep the default.
+            if index > 0 {
+                slots.insert(
+                    d.id.clone(),
+                    SlotPatch {
+                        play: true,
+                        first_channel: None,
+                    },
+                );
+                if let Some(first) = show.audio.devices.first() {
+                    slots.insert(
+                        first.id.clone(),
+                        SlotPatch {
+                            play: false,
+                            first_channel: None,
+                        },
+                    );
+                }
+            }
+            return (
+                Patch {
+                    device: Some(name.clone()),
+                    slots,
+                },
+                PatchHow::Matched,
+            );
+        }
+    }
+    (
+        Patch {
+            device: fallback,
+            slots: HashMap::new(),
+        },
+        PatchHow::Default,
+    )
+}
+
+/// The patch as the window shows it.
+#[derive(Serialize, Clone)]
+pub struct PatchView {
+    /// The chosen interface (None: the system default).
+    pub device: Option<String>,
+    pub how: PatchHow,
+    pub slots: Vec<SlotView>,
+}
+
+#[derive(Serialize, Clone)]
+pub struct SlotView {
+    /// The show's device id ("" when the show names none).
+    pub id: String,
+    /// Its name in the show (a hint: the device it was made on).
+    pub name: String,
+    /// Whether a device by that name is connected here.
+    pub connected: bool,
+    /// The lowest channel its routes use, as the show writes them.
+    pub lowest: u32,
+    /// How many channels its routes span.
+    pub needs: u32,
+    pub play: bool,
+    /// Where its lowest channel lands on the interface.
+    pub first_channel: u32,
+}
+
 /// Why a show didn't open.
 #[derive(Serialize, Clone, Debug)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -84,6 +203,12 @@ pub enum OpenError {
 impl From<String> for OpenError {
     fn from(message: String) -> OpenError {
         OpenError::Failed { message }
+    }
+}
+
+impl Loaded {
+    pub fn show(&self) -> &Show {
+        &self.show
     }
 }
 
@@ -144,6 +269,7 @@ pub struct ShowView {
     pub device: String,
     pub rate: u32,
     pub channels: usize,
+    pub patch: PatchView,
     /// How many video displays the show has (0: no pictures).
     pub displays: usize,
     pub lists: Vec<ListView>,
@@ -255,12 +381,13 @@ fn handle(app: &AppHandle, shared: &Shared, live: &mut Option<Live>, command: Co
     let result = match command {
         Command::Open {
             loaded,
-            device,
+            patch,
+            how,
             reply,
         } => {
             // Let the old show's device go first: some systems allow one stream.
             *live = None;
-            let opened = open(app, shared, *loaded, device.as_deref());
+            let opened = open(app, shared, *loaded, patch, how);
             let view = opened.map(|(new, view)| {
                 *live = Some(new);
                 view
@@ -278,8 +405,8 @@ fn handle(app: &AppHandle, shared: &Shared, live: &mut Option<Live>, command: Co
             video::close_windows(app);
             return;
         }
-        Command::SetDevice { device, reply } => {
-            let _ = reply.send(set_device(app, shared, live, device.as_deref()));
+        Command::SetPatch { patch, reply } => {
+            let _ = reply.send(set_patch(app, shared, live, patch));
             return;
         }
         _ if live.is_none() => Err("no show is open".to_string()),
@@ -297,7 +424,7 @@ fn handle(app: &AppHandle, shared: &Shared, live: &mut Option<Live>, command: Co
                 Command::Pause(id) => engine.pause(&id),
                 Command::Resume(id) => engine.resume(&id),
                 Command::Standby { list, cue } => engine.set_playhead(&list, cue.as_deref()),
-                Command::Open { .. } | Command::Close | Command::SetDevice { .. } => {
+                Command::Open { .. } | Command::Close | Command::SetPatch { .. } => {
                     unreachable!("handled above")
                 }
             };
@@ -312,22 +439,22 @@ fn handle(app: &AppHandle, shared: &Shared, live: &mut Option<Live>, command: Co
     }
 }
 
-/// Reopen the show on another device, keeping where each list's playhead is.
-fn set_device(
+/// Reopen the show with another patch, keeping where each list's playhead is.
+fn set_patch(
     app: &AppHandle,
     shared: &Shared,
     live: &mut Option<Live>,
-    device: Option<&str>,
+    patch: Patch,
 ) -> Result<ShowView, String> {
     let current = live.as_ref().ok_or("no show is open")?;
     if !current.runner.engine.active().is_empty() {
-        return Err("stop the show before changing the output device".to_string());
+        return Err("stop the show before changing the device patch".to_string());
     }
     let source = current.source.clone();
     let playheads = current.runner.engine.playheads.clone();
     // Let the old device go first: some systems allow one stream.
     *live = None;
-    let (mut new, view) = open(app, shared, source, device)?;
+    let (mut new, view) = open(app, shared, source, patch, PatchHow::Saved)?;
     for (list, cue) in playheads {
         let _ = new.runner.engine.set_playhead(&list, cue.as_deref());
     }
@@ -367,7 +494,8 @@ fn open(
     app: &AppHandle,
     shared: &Shared,
     loaded: Loaded,
-    device: Option<&str>,
+    patch: Patch,
+    how: PatchHow,
 ) -> Result<(Live, ShowView), String> {
     let source = loaded.clone();
     let Loaded {
@@ -381,9 +509,49 @@ fn open(
         .first()
         .map(|l| l.id.clone())
         .ok_or("the show has no cue lists")?;
-    let (output, (commands, garbage), device_warning) = start_output(device)?;
+    let (output, (commands, garbage), device_warning) = start_output(patch.device.as_deref())?;
     let (rate, channels) = (output.rate, output.channels);
-    let (routing, route_warnings) = Routing::for_show(&show, channels);
+    let routes: HashMap<String, SlotRoute> = patch
+        .slots
+        .iter()
+        .map(|(id, s)| {
+            (
+                id.clone(),
+                SlotRoute {
+                    play: s.play,
+                    first_channel: s.first_channel,
+                },
+            )
+        })
+        .collect();
+    let (routing, route_warnings) = Routing::patched(&show, channels, &routes);
+    let connected: Vec<String> = output::devices()
+        .map(|list| list.into_iter().map(|d| d.name.to_lowercase()).collect())
+        .unwrap_or_default();
+    let patch_view = PatchView {
+        device: patch.device.clone(),
+        how,
+        slots: cute_audio::slots(&show)
+            .into_iter()
+            .enumerate()
+            .map(|(index, slot)| {
+                let route = routes.get(&slot.id).copied().unwrap_or(SlotRoute {
+                    play: index == 0,
+                    first_channel: None,
+                });
+                let wanted = slot.name.trim().to_lowercase();
+                SlotView {
+                    connected: !wanted.is_empty() && connected.iter().any(|c| c.contains(&wanted)),
+                    first_channel: route.first_channel.unwrap_or(slot.lowest),
+                    lowest: slot.lowest,
+                    needs: slot.needs,
+                    play: route.play,
+                    id: slot.id,
+                    name: slot.name,
+                }
+            })
+            .collect(),
+    };
     let mut warnings: Vec<String> = device_warning.into_iter().collect();
     warnings.extend(route_warnings);
     warnings.extend(media.warnings.iter().cloned());
@@ -395,6 +563,7 @@ fn open(
         device: output.name.clone(),
         rate,
         channels,
+        patch: patch_view,
         displays: 0,
         lists: show
             .cue_lists

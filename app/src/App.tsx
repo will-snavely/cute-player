@@ -10,15 +10,31 @@ import {
   type CueRow,
   type Device,
   type OpenError,
+  type Patch,
   type Run,
   type ShowView,
   type Status,
 } from "./api";
 import { Menu, MenuBar, MenuItem, MenuNote, MenuSeparator } from "./Menu";
+import { PatchDialog } from "./PatchDialog";
 
 const FOLDERS_KEY = "cute-player.media-folders";
 const DEVICE_KEY = "cute-player.device";
 const RECENT_KEY = "cute-player.recent";
+const PATCHES_KEY = "cute-player.patches";
+
+/** Show file -> the device patch saved for it on this computer. */
+function savedPatches(): Record<string, Patch> {
+  try {
+    return JSON.parse(localStorage.getItem(PATCHES_KEY) ?? "{}") as Record<string, Patch>;
+  } catch {
+    return {};
+  }
+}
+
+function savePatch(show: string, patch: Patch) {
+  localStorage.setItem(PATCHES_KEY, JSON.stringify({ ...savedPatches(), [show]: patch }));
+}
 const RECENT_MAX = 6;
 
 /** Shows opened lately, newest first. */
@@ -99,8 +115,9 @@ export default function App() {
     null,
   );
   const [devices, setDevices] = useState<Device[]>([]);
-  /** The chosen output device; null: the system default. */
+  /** The device shows without a saved patch play on (the last one chosen); null: the system default. */
   const [device, setDevice] = useState<string | null>(() => localStorage.getItem(DEVICE_KEY));
+  const [patching, setPatching] = useState(false);
   const deviceRef = useRef(device);
   deviceRef.current = device;
   const [switching, setSwitching] = useState(false);
@@ -147,14 +164,15 @@ export default function App() {
       setMissing(null);
       try {
         let view: ShowView;
+        const patch = savedPatches()[path] ?? null;
         try {
-          view = await player.open(path, media, deviceRef.current);
+          view = await player.open(path, media, patch, deviceRef.current);
         } catch (e) {
           // A remembered folder that has gone away: try beside the show instead.
           const err = e as OpenError;
           if (folder !== undefined || media === null || err?.kind !== "failed") throw e;
           rememberMediaFolder(path, null);
-          view = await player.open(path, null, deviceRef.current);
+          view = await player.open(path, null, patch, deviceRef.current);
         }
         rememberMediaFolder(path, view.media_folder);
         setRecent(rememberRecent(path));
@@ -163,6 +181,15 @@ export default function App() {
         setStatus(null);
         setLog([]);
         setShowWarnings(true);
+        // Made for devices that aren't here, and nothing saved: ask where it plays.
+        const missingDevices = view.patch.slots.filter((s) => s.name && !s.connected);
+        if (view.patch.how === "default" && missingDevices.length > 0) {
+          notify(
+            `This show was made for ${missingDevices.map((s) => `“${s.name}”`).join(", ")}, which isn't connected: ` +
+              `choose where it plays.`,
+          );
+          setPatching(true);
+        }
       } catch (e) {
         const err = e as OpenError;
         if (err && typeof err === "object" && err.kind === "missing_media") setMissing({ path, error: err });
@@ -182,16 +209,15 @@ export default function App() {
   }, [notify]);
   useEffect(refreshDevices, [refreshDevices]);
 
-  /** Choose the output device (null: the system default); a show open moves to it. */
-  const chooseDevice = useCallback(
-    async (name: string | null) => {
-      setDevice(name);
-      if (name) localStorage.setItem(DEVICE_KEY, name);
-      else localStorage.removeItem(DEVICE_KEY);
-      if (!showRef.current) return;
+  /** Play the open show with `patch`, and save it for the show on this computer. */
+  const applyPatch = useCallback(
+    async (patch: Patch) => {
+      const current = showRef.current;
+      if (!current) return;
       setSwitching(true);
       try {
-        const view = await player.setDevice(name);
+        const view = await player.setPatch(patch);
+        savePatch(current.path, patch);
         setShow(view);
         setShowWarnings(true);
       } catch (e) {
@@ -201,6 +227,22 @@ export default function App() {
       }
     },
     [notify],
+  );
+
+  /** Choose the interface (null: the system default): for the open show, and for shows without a patch. */
+  const chooseDevice = useCallback(
+    async (name: string | null) => {
+      setDevice(name);
+      if (name) localStorage.setItem(DEVICE_KEY, name);
+      else localStorage.removeItem(DEVICE_KEY);
+      const current = showRef.current;
+      if (!current) return;
+      const slots = Object.fromEntries(
+        current.patch.slots.map((s) => [s.id, { play: s.play, first_channel: s.first_channel }]),
+      );
+      await applyPatch({ device: name, slots });
+    },
+    [applyPatch],
   );
 
   /** Ask for the folder holding a show's media, then open the show with it. */
@@ -382,18 +424,27 @@ export default function App() {
           </Menu>
 
           <Menu name="Audio" onOpen={refreshDevices}>
-            <MenuNote heading>Output device</MenuNote>
+            <MenuItem
+              onSelect={() => setPatching(true)}
+              disabled={!show || anythingRunning || switching || opening !== null}
+              title={anythingRunning ? "Stop the show first" : "Where the show's audio devices play on this computer"}
+            >
+              Device patch…
+            </MenuItem>
+            <MenuSeparator />
+            <MenuNote heading>Interface</MenuNote>
             {(() => {
               const locked = anythingRunning || switching || opening !== null;
+              const current = show ? show.patch.device : device;
               return (
                 <>
-                  <MenuItem checked={device === null} disabled={locked} onSelect={() => void chooseDevice(null)}>
+                  <MenuItem checked={current === null} disabled={locked} onSelect={() => void chooseDevice(null)}>
                     System default{defaultDevice ? ` (${defaultDevice.name})` : ""}
                   </MenuItem>
                   {devices.map((d) => (
                     <MenuItem
                       key={d.name}
-                      checked={device === d.name}
+                      checked={current === d.name}
                       disabled={locked}
                       onSelect={() => void chooseDevice(d.name)}
                       shortcut={`${d.channels} ch · ${d.rate / 1000} kHz`}
@@ -401,9 +452,9 @@ export default function App() {
                       {d.name}
                     </MenuItem>
                   ))}
-                  {device && !devices.some((d) => d.name === device) && (
+                  {current && !devices.some((d) => d.name === current) && (
                     <MenuItem checked disabled onSelect={() => {}}>
-                      {device} (not connected)
+                      {current} (not connected)
                     </MenuItem>
                   )}
                 </>
@@ -415,6 +466,11 @@ export default function App() {
                 <MenuSeparator />
                 <MenuNote>
                   Playing on {show.device} · {show.channels} ch · {show.rate} Hz
+                  {show.patch.how === "saved"
+                    ? " · patch saved for this show"
+                    : show.patch.how === "matched"
+                      ? " · matched by the show's device name"
+                      : ""}
                 </MenuNote>
               </>
             )}
@@ -446,6 +502,18 @@ export default function App() {
         <div className="spacer" />
         {status && <div className="showclock">{clock(status.now)}</div>}
       </header>
+
+      {patching && show && (
+        <PatchDialog
+          show={show}
+          devices={devices}
+          onCancel={() => setPatching(false)}
+          onApply={(patch) => {
+            setPatching(false);
+            void applyPatch(patch);
+          }}
+        />
+      )}
 
       {opening && <div className="banner">Opening {opening}… (decoding sounds)</div>}
 

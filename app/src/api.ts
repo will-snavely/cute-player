@@ -32,10 +32,48 @@ export interface ShowView {
   device: string;
   rate: number;
   channels: number;
+  patch: PatchView;
   /** Video displays (windows) the show has; 0 when it has no pictures. */
   displays: number;
   lists: CueListView[];
   warnings: string[];
+}
+
+/** How one of the show's audio devices plays on the interface. */
+export interface SlotPatch {
+  play: boolean;
+  /** The interface channel the device's lowest routed channel lands on (null: where the show puts it). */
+  first_channel: number | null;
+}
+
+/** Where the show's audio devices play on this machine (one interface for now). */
+export interface Patch {
+  /** The interface; null: the system default. */
+  device: string | null;
+  /** Show device id ("" when the show names none) -> how it plays. */
+  slots: Record<string, SlotPatch>;
+}
+
+export interface SlotView {
+  play: boolean;
+  /** Where its lowest channel lands on the interface. */
+  first_channel: number;
+  /** The lowest channel its routes use, as the show writes them. */
+  lowest: number;
+  /** The show's device id; "" when the show names no devices. */
+  id: string;
+  /** Its name in the show: the device it was made for. */
+  name: string;
+  /** Whether a device by that name is connected here. */
+  connected: boolean;
+  /** How many channels its routes span. */
+  needs: number;
+}
+
+export interface PatchView {
+  device: string | null;
+  how: "saved" | "matched" | "default";
+  slots: SlotView[];
 }
 
 export interface Run {
@@ -82,9 +120,11 @@ export function errorText(e: unknown): string {
 }
 
 export const player = {
-  open: (path: string, mediaFolder: string | null, device?: string | null) =>
-    invoke<ShowView>("open_show", { path, mediaFolder, device: device ?? null }),
-  setDevice: (device: string | null) => invoke<ShowView>("set_device", { device }),
+  /** `patch`: the one saved for this show, if any; else the show's device names are
+   * matched, or `fallbackDevice` plays. */
+  open: (path: string, mediaFolder: string | null, patch: Patch | null, fallbackDevice: string | null) =>
+    invoke<ShowView>("open_show", { path, mediaFolder, patch, fallbackDevice }),
+  setPatch: (patch: Patch) => invoke<ShowView>("set_patch", { patch }),
   initial: () => invoke<string | null>("initial_show"),
   close: () => invoke<void>("close_show"),
   devices: () => invoke<Device[]>("devices"),

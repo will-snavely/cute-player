@@ -547,3 +547,58 @@ tr.paused .fill {
   cursor: pointer;
   user-select: text;
 }
+
+/* The device patch dialog. */
+.dialog.patch {
+  width: min(52rem, 94vw);
+}
+.patch-interface {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin: 0.8rem 0;
+}
+.patch-interface select,
+.patch-table input[type="number"] {
+  font: inherit;
+  color: var(--text);
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 0.3rem 0.5rem;
+}
+.patch-interface select {
+  min-width: 18rem;
+}
+.patch-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.patch-table th,
+.patch-table td {
+  text-align: left;
+  padding: 0.45rem 0.5rem;
+  border-bottom: 1px solid var(--line);
+  vertical-align: middle;
+}
+.patch-table th {
+  color: var(--muted);
+  font-weight: 500;
+  font-size: 0.85em;
+}
+.patch-table .num {
+  text-align: right;
+}
+.patch-table input[type="number"] {
+  width: 4.5rem;
+}
+.patch-table input[type="checkbox"] {
+  width: 1.1rem;
+  height: 1.1rem;
+}
+.patch-table tr.off td:first-child {
+  opacity: 0.6;
+}
+.patch-table .problem {
+  color: var(--amber);
+}

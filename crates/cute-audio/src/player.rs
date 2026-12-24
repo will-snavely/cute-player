@@ -25,14 +25,106 @@ pub struct Routing {
     pub map: HashMap<String, Vec<usize>>,
 }
 
+/// How one of the show's audio devices (a slot) plays on the interface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SlotRoute {
+    pub play: bool,
+    /// The interface channel (from 1) the slot's lowest routed channel lands
+    /// on; its other channels keep their spacing. None: where the show puts it.
+    pub first_channel: Option<u32>,
+}
+
+/// One of the show's audio devices, as a slot to patch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Slot {
+    pub id: String,
+    /// Its name in the show (the device it was made for).
+    pub name: String,
+    /// The lowest device channel its routes use (from 1).
+    pub lowest: u32,
+    /// How many channels its routes span, lowest to highest (0: none routed).
+    pub needs: u32,
+}
+
+/// The show's audio devices as slots to patch. A show without devices has
+/// one slot, [`IMPLICIT_SLOT`], spanning all its outputs' channels laid end to end.
+pub fn slots(show: &Show) -> Vec<Slot> {
+    if show.audio.devices.is_empty() {
+        let needs: usize = show.audio.outputs.iter().map(|o| o.channels.len()).sum();
+        return vec![Slot {
+            id: IMPLICIT_SLOT.to_string(),
+            name: String::new(),
+            lowest: 1,
+            needs: needs as u32,
+        }];
+    }
+    show.audio
+        .devices
+        .iter()
+        .map(|d| {
+            let used = || d.routes.iter().flat_map(|(_, dests)| dests.iter().copied());
+            let (lowest, highest) = (used().min().unwrap_or(1), used().max().unwrap_or(0));
+            Slot {
+                id: d.id.clone(),
+                name: d.name.clone(),
+                lowest,
+                needs: (highest + 1).saturating_sub(lowest),
+            }
+        })
+        .collect()
+}
+
+/// The slot of a show that names no audio devices.
+pub const IMPLICIT_SLOT: &str = "";
+
 impl Routing {
     /// The show's first audio device's routes, or else its outputs' channels in
     /// order on the device's channels. Also returns warnings about channels the
     /// device doesn't have.
     pub fn for_show(show: &Show, device_channels: usize) -> (Routing, Vec<String>) {
+        Routing::patched(show, device_channels, &HashMap::new())
+    }
+
+    /// Every slot that plays, merged onto one interface: each slot's channels
+    /// moved so its lowest lands on its `first_channel`. Slots not in `patch`
+    /// keep the default: the first plays where the show puts it, the others
+    /// don't play.
+    pub fn patched(
+        show: &Show,
+        device_channels: usize,
+        patch: &HashMap<String, SlotRoute>,
+    ) -> (Routing, Vec<String>) {
         let mut map: HashMap<String, Vec<usize>> = HashMap::new();
         let mut warnings = Vec::new();
-        if let Some(device) = show.audio.devices.first() {
+        let route = |id: &str, index: usize| {
+            patch.get(id).copied().unwrap_or(SlotRoute {
+                play: index == 0,
+                first_channel: None,
+            })
+        };
+        let lowest: HashMap<String, u32> =
+            slots(show).into_iter().map(|s| (s.id, s.lowest)).collect();
+        // How far a slot's channels move (0-based destinations stay >= 0: first_channel >= 1).
+        let shift = |id: &str, slot: SlotRoute| -> i64 {
+            let low = i64::from(lowest.get(id).copied().unwrap_or(1));
+            slot.first_channel.map_or(0, |f| i64::from(f.max(1)) - low)
+        };
+        // Interface channel -> the slots that use it, to catch collisions.
+        let mut users: HashMap<usize, Vec<String>> = HashMap::new();
+        let mut add =
+            |map: &mut HashMap<String, Vec<usize>>, slot: &str, name: String, dest: usize| {
+                map.entry(name).or_default().push(dest);
+                let list = users.entry(dest).or_default();
+                if !list.iter().any(|s| s == slot) {
+                    list.push(slot.to_string());
+                }
+            };
+        for (index, device) in show.audio.devices.iter().enumerate() {
+            let slot = route(&device.id, index);
+            if !slot.play {
+                continue;
+            }
+            let shift = shift(&device.id, slot);
             for (reference, dests) in &device.routes {
                 let (out, channel) = reference
                     .split_once('.')
@@ -54,19 +146,36 @@ impl Routing {
                         .collect(),
                 };
                 for (c, d) in pairs {
-                    map.entry(format!("{out}.{c}"))
-                        .or_default()
-                        .push(d as usize - 1);
+                    let dest = (i64::from(d) - 1 + shift).max(0) as usize;
+                    add(&mut map, &device.id, format!("{out}.{c}"), dest);
                 }
             }
-        } else {
-            let mut next = 0;
-            for output in &show.audio.outputs {
-                for c in &output.channels {
-                    map.insert(format!("{}.{c}", output.id), vec![next]);
-                    next += 1;
+        }
+        if show.audio.devices.is_empty() {
+            let slot = route(IMPLICIT_SLOT, 0);
+            if slot.play {
+                let mut next = slot.first_channel.unwrap_or(1).max(1) as usize - 1;
+                for output in &show.audio.outputs {
+                    for c in &output.channels {
+                        add(&mut map, IMPLICIT_SLOT, format!("{}.{c}", output.id), next);
+                        next += 1;
+                    }
                 }
             }
+        }
+        let mut shared: Vec<(usize, Vec<String>)> =
+            users.into_iter().filter(|(_, s)| s.len() > 1).collect();
+        shared.sort();
+        for (dest, slots) in shared {
+            warnings.push(format!(
+                "Interface channel {} plays devices {} together: give one another first channel",
+                dest + 1,
+                slots
+                    .iter()
+                    .map(|s| format!("{s:?}"))
+                    .collect::<Vec<_>>()
+                    .join(" and ")
+            ));
         }
         for i in 1..=device_channels.max(1) {
             map.insert(format!("default.{i}"), vec![i - 1]);
@@ -74,7 +183,7 @@ impl Routing {
         for (name, dests) in &mut map {
             if dests.iter().any(|&d| d >= device_channels) {
                 warnings.push(format!(
-                    "{name} goes to device channel {} but the device has {device_channels}; it won't be heard there",
+                    "{name} goes to interface channel {} but the interface has {device_channels}; it won't be heard there",
                     dests.iter().max().map_or(0, |d| d + 1)
                 ));
                 dests.retain(|&d| d < device_channels);

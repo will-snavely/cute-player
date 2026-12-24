@@ -7,7 +7,7 @@
 mod control;
 mod video;
 
-use control::{Command, OpenError, ShowView};
+use control::{Command, OpenError, Patch, PatchHow, ShowView};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Sender};
@@ -36,19 +36,27 @@ struct Device {
 
 /// Load a show and decode its sounds (here, off the main and control threads),
 /// then hand it to the control thread, which opens the device. A show already
-/// open keeps playing until the new one is ready.
+/// open keeps playing until the new one is ready. `patch`: the one saved for
+/// this show; without one, the show's device names are matched to what's
+/// connected, or else `fallback_device` plays.
 #[tauri::command(async)]
 fn open_show(
     control: State<'_, Control>,
     path: String,
-    device: Option<String>,
     media_folder: Option<String>,
+    patch: Option<Patch>,
+    fallback_device: Option<String>,
 ) -> Result<ShowView, OpenError> {
     let loaded = control::load(&PathBuf::from(path), media_folder.map(PathBuf::from))?;
+    let (patch, how) = match patch {
+        Some(p) => (p, PatchHow::Saved),
+        None => control::auto_patch(loaded.show(), fallback_device),
+    };
     let (reply, answer) = mpsc::channel();
     control.send(Command::Open {
         loaded: Box::new(loaded),
-        device,
+        patch,
+        how,
         reply,
     })?;
     Ok(answer
@@ -56,11 +64,11 @@ fn open_show(
         .map_err(|_| "the player stopped while opening the show".to_string())??)
 }
 
-/// Play the open show on another output device (None: the system default).
+/// Play the open show with another device patch.
 #[tauri::command(async)]
-fn set_device(control: State<'_, Control>, device: Option<String>) -> Result<ShowView, String> {
+fn set_patch(control: State<'_, Control>, patch: Patch) -> Result<ShowView, String> {
     let (reply, answer) = mpsc::channel();
-    control.send(Command::SetDevice { device, reply })?;
+    control.send(Command::SetPatch { patch, reply })?;
     answer
         .recv()
         .map_err(|_| "the player stopped while changing device".to_string())?
@@ -165,7 +173,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             open_show,
-            set_device,
+            set_patch,
             initial_show,
             close_show,
             devices,
