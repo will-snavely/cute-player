@@ -9,7 +9,7 @@ rust-version.workspace = true
 
 [dependencies]
 cute-engine.workspace = true
-cpal = "0.15"
+cpal = "0.18"
 rtrb = "0.3"
 symphonia = { version = "0.5", features = ["all"] }
 hound = "3.5"

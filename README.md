@@ -74,9 +74,9 @@ show.
 Not yet: keeping pitch while changing rate (it shifts), resampling better
 than linear, streaming very long files, choosing buffer size or sample
 rate. Timing between interfaces rests on the latency each stream
-reports; on Windows (WASAPI shared mode) that measurement now and then
-steps by about a buffer (8–10 ms), and the follower trims (or, past 20 ms,
-jumps) to follow it, so interfaces may for a while be up to a buffer apart.
+reports, so it is only as good as the driver's figure: on Windows
+(WASAPI) the measured offsets hold to about 0.01 ms, but a driver that
+misreports its own latency would still be off by that much.
 
 Planned: MIDI/OSC/timecode triggers, lighting (Art-Net, sACN, USB DMX).
 

@@ -18,10 +18,12 @@ pub struct DeviceInfo {
 
 pub fn devices() -> Result<Vec<DeviceInfo>, String> {
     let host = cpal::default_host();
-    let default = host.default_output_device().and_then(|d| d.name().ok());
+    let default = host.default_output_device().and_then(|d| device_name(&d));
     let mut found = Vec::new();
     for device in host.output_devices().map_err(|e| e.to_string())? {
-        let Ok(name) = device.name() else { continue };
+        let Some(name) = device_name(&device) else {
+            continue;
+        };
         let Ok(config) = device.default_output_config() else {
             continue;
         };
@@ -29,10 +31,16 @@ pub fn devices() -> Result<Vec<DeviceInfo>, String> {
             default: default.as_deref() == Some(name.as_str()),
             name,
             channels: config.channels(),
-            rate: config.sample_rate().0,
+            rate: config.sample_rate(),
         });
     }
     Ok(found)
+}
+
+/// A device's name as the system shows it (on Windows, its friendly name:
+/// "Speakers (Realtek(R) Audio)"). Saved patches name devices by it.
+fn device_name(device: &cpal::Device) -> Option<String> {
+    device.description().ok().map(|d| d.name().to_string())
 }
 
 /// A running output. Keep it alive to keep playing.
@@ -85,7 +93,7 @@ pub fn open_device(name: Option<&str>) -> Result<(cpal::Device, u32, usize), Str
             let all: Vec<(cpal::Device, String)> = host
                 .output_devices()
                 .map_err(|e| e.to_string())?
-                .filter_map(|d| d.name().ok().map(|n| (d, n)))
+                .filter_map(|d| device_name(&d).map(|n| (d, n)))
                 .collect();
             let lower = wanted.to_lowercase();
             let index = all
@@ -103,14 +111,14 @@ pub fn open_device(name: Option<&str>) -> Result<(cpal::Device, u32, usize), Str
             .ok_or("no default output device")?,
     };
     let config = device.default_output_config().map_err(|e| e.to_string())?;
-    Ok((device, config.sample_rate().0, config.channels() as usize))
+    Ok((device, config.sample_rate(), config.channels() as usize))
 }
 
 /// Start playing `mixer` (made for the device's rate and channels) on `device`.
 pub fn start(device: cpal::Device, mixer: Mixer) -> Result<Output, String> {
     let supported = device.default_output_config().map_err(|e| e.to_string())?;
-    let name = device.name().unwrap_or_default();
-    let config: cpal::StreamConfig = supported.clone().into();
+    let name = device_name(&device).unwrap_or_default();
+    let config: cpal::StreamConfig = supported.into();
     let clock = Clock {
         frames: Arc::new(AtomicU64::new(0)),
         offset: Arc::new(AtomicU64::new(f64::NAN.to_bits())),
@@ -129,7 +137,7 @@ pub fn start(device: cpal::Device, mixer: Mixer) -> Result<Output, String> {
     Ok(Output {
         _stream: stream,
         name,
-        rate: config.sample_rate.0,
+        rate: config.sample_rate,
         channels: config.channels as usize,
         frames: clock.frames,
         offset: clock.offset,
@@ -158,18 +166,15 @@ where
     T: SizedSample + FromSample<f32>,
 {
     let channels = config.channels as usize;
-    let rate = f64::from(config.sample_rate.0);
+    let rate = f64::from(config.sample_rate);
     let mut scratch = vec![0.0f32; CHUNK * channels];
     device
         .build_output_stream(
-            config,
+            *config,
             move |data: &mut [T], info: &cpal::OutputCallbackInfo| {
                 // This buffer's first frame is heard `latency` from now.
                 let stamp = info.timestamp();
-                let latency = stamp
-                    .playback
-                    .duration_since(&stamp.callback)
-                    .map_or(0.0, |d| d.as_secs_f64());
+                let latency = stamp.playback.duration_since(stamp.callback).as_secs_f64();
                 mixer.take_jump();
                 let start = mixer.clock();
                 let heard_at = steady_now() + latency;

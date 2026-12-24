@@ -27,7 +27,7 @@ fn main() -> Result<(), String> {
     let host = cpal::default_host();
     let device = host.default_output_device().ok_or("no output device")?;
     let config = device.default_output_config().map_err(|e| e.to_string())?;
-    let (rate, channels) = (config.sample_rate().0, config.channels() as usize);
+    let (rate, channels) = (config.sample_rate(), config.channels() as usize);
     if channels < 2 {
         return Err("needs a stereo device".into());
     }
@@ -37,7 +37,7 @@ fn main() -> Result<(), String> {
     let sink = recorded.clone();
     let capture = device
         .build_input_stream(
-            &config.clone().into(),
+            config.into(),
             move |data: &[f32], _: &cpal::InputCallbackInfo| {
                 sink.lock().unwrap().extend_from_slice(data);
             },
