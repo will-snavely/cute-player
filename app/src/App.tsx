@@ -285,6 +285,11 @@ export default function App() {
   // button never turns GO into a click on itself.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // The web view would reload the page on F5 / Ctrl+R, blanking the window mid-show.
+      if (e.key === "F5" || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "r")) {
+        e.preventDefault();
+        return;
+      }
       // Menus and fields keep their keys, except Esc: stop all works from anywhere.
       const inField = e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement;
       if (inField && e.key !== "Escape") return;

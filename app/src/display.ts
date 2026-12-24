@@ -288,4 +288,13 @@ async function main() {
   waiting = null;
 }
 
+// No reloading (F5 / Ctrl+R) mid-show: the picture would drop out while it catches up.
+window.addEventListener(
+  "keydown",
+  (e) => {
+    if (e.key === "F5" || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "r")) e.preventDefault();
+  },
+  true,
+);
+
 void main();
