@@ -5,9 +5,15 @@
 //! from the current value to the target, arriving at the frame they name, so
 //! level changes never click. What the mixer is done with (clips, gain
 //! tables) goes back over a second queue, to be freed off the audio thread.
+//!
+//! Frames are counted on the mixer's clock, which normally advances one per
+//! output frame. A mixer following another device's clock is steered through
+//! its [`ClockControl`]: run a touch faster or slower (and its sounds with
+//! it), or jump.
 
 use crate::decode::Clip;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub type VoiceId = u64;
 
@@ -89,10 +95,12 @@ struct Voice {
     looped: bool,
     gains: Gains,
     target: Gains,
-    gains_until: u64,
+    /// Clock frame the gains arrive at their target; `gliding` until then.
+    gains_until: f64,
+    gliding: bool,
     rate: f64,
     rate_target: f64,
-    rate_until: u64,
+    rate_until: f64,
     paused: bool,
     done: bool,
 }
@@ -100,11 +108,56 @@ struct Voice {
 pub const MAX_VOICES: usize = 256;
 const MAX_PENDING: usize = 4096;
 
+/// Steers a mixer's clock from another thread, without locks.
+#[derive(Debug)]
+pub struct ClockControl {
+    /// Clock frames per output frame (f64 bits).
+    speed: AtomicU64,
+    /// Total clock frames jumped (f64 bits); the mixer applies what's new.
+    shift: AtomicU64,
+}
+
+impl Default for ClockControl {
+    fn default() -> ClockControl {
+        ClockControl {
+            speed: AtomicU64::new(1f64.to_bits()),
+            shift: AtomicU64::new(0f64.to_bits()),
+        }
+    }
+}
+
+impl ClockControl {
+    /// Advance the clock (and every sound) `speed` frames per output frame.
+    pub fn set_speed(&self, speed: f64) {
+        self.speed.store(speed.to_bits(), Ordering::Release);
+    }
+
+    pub fn speed(&self) -> f64 {
+        f64::from_bits(self.speed.load(Ordering::Acquire))
+    }
+
+    /// Jump the clock, and every playing sound, `frames` ahead (or back).
+    /// For one steering thread at a time.
+    pub fn jump(&self, frames: f64) {
+        let total = self.shift() + frames;
+        self.shift.store(total.to_bits(), Ordering::Release);
+    }
+
+    fn shift(&self) -> f64 {
+        f64::from_bits(self.shift.load(Ordering::Acquire))
+    }
+}
+
 pub struct Mixer {
     pub rate: u32,
     pub channels: usize,
     /// Output frames rendered so far.
     pub frame: u64,
+    /// The clock: where commands' frames are counted. The same as `frame`
+    /// unless steered.
+    clock: f64,
+    pub control: Arc<ClockControl>,
+    shifted: f64,
     voices: Vec<Voice>,
     pending: Vec<Command>,
     commands: rtrb::Consumer<Command>,
@@ -122,6 +175,9 @@ pub fn mixer(
         rate,
         channels,
         frame: 0,
+        clock: 0.0,
+        control: Arc::new(ClockControl::default()),
+        shifted: 0.0,
         voices: Vec::with_capacity(MAX_VOICES),
         pending: Vec::with_capacity(MAX_PENDING),
         commands,
@@ -131,11 +187,33 @@ pub fn mixer(
 }
 
 impl Mixer {
+    /// The clock: the frame the next output frame plays at.
+    pub fn clock(&self) -> f64 {
+        self.clock
+    }
+
+    /// Make any jump asked for through [`ClockControl::jump`] (rendering does it first).
+    pub fn take_jump(&mut self) {
+        let shift = self.control.shift();
+        if shift != self.shifted {
+            let by = shift - self.shifted;
+            self.shifted = shift;
+            self.clock += by;
+            for voice in &mut self.voices {
+                if !voice.done && !voice.paused {
+                    voice.step(by, self.rate);
+                }
+            }
+        }
+    }
+
     /// Fill `out` (interleaved, `channels` wide) with the next frames.
     pub fn render(&mut self, out: &mut [f32]) {
+        self.take_jump();
+        let speed = self.control.speed();
         while let Ok(command) = self.commands.pop() {
             if !command.waits() || self.pending.len() == self.pending.capacity() {
-                let now = self.frame;
+                let now = self.clock;
                 self.apply(command, now);
             } else {
                 let at = command.at();
@@ -147,15 +225,16 @@ impl Mixer {
         let channels = self.channels.max(1);
         let frames = out.len() / channels;
         for i in 0..frames {
-            let now = self.frame + i as u64;
-            while self.pending.first().is_some_and(|c| c.at() <= now) {
+            let now = self.clock;
+            while self.pending.first().is_some_and(|c| c.at() as f64 <= now) {
                 let command = self.pending.remove(0);
                 self.apply(command, now);
             }
             let frame = &mut out[i * channels..(i + 1) * channels];
             for voice in &mut self.voices {
-                voice.mix(frame, now, self.rate);
+                voice.mix(frame, now, speed, self.rate);
             }
+            self.clock += speed;
         }
         self.frame += frames as u64;
         let mut i = 0;
@@ -185,7 +264,7 @@ impl Mixer {
         self.voices.iter_mut().find(|v| v.id == id && !v.done)
     }
 
-    fn apply(&mut self, command: Command, now: u64) {
+    fn apply(&mut self, command: Command, now: f64) {
         match command {
             Command::Start {
                 id,
@@ -215,6 +294,7 @@ impl Mixer {
                     gains,
                     target,
                     gains_until: now,
+                    gliding: false,
                     rate,
                     rate_target: rate,
                     rate_until: now,
@@ -225,7 +305,8 @@ impl Mixer {
             Command::Gains { id, at, gains } => match self.voice(id) {
                 Some(voice) if voice.target.len() == gains.len() => {
                     let old = std::mem::replace(&mut voice.target, gains);
-                    voice.gains_until = at.max(now + 1);
+                    voice.gains_until = (at as f64).max(now + 1.0);
+                    voice.gliding = true;
                     self.discard(Garbage::Gains(old));
                 }
                 _ => self.discard(Garbage::Gains(gains)),
@@ -233,7 +314,7 @@ impl Mixer {
             Command::Rate { id, at, rate } => {
                 if let Some(voice) = self.voice(id) {
                     voice.rate_target = rate;
-                    voice.rate_until = at.max(now + 1);
+                    voice.rate_until = (at as f64).max(now + 1.0);
                 }
             }
             Command::Pause { id, .. } => {
@@ -256,21 +337,25 @@ impl Mixer {
 }
 
 impl Voice {
-    fn mix(&mut self, out: &mut [f32], now: u64, out_rate: u32) {
+    /// Mix one output frame at clock frame `now`; the clock moves `step` per output frame.
+    fn mix(&mut self, out: &mut [f32], now: f64, step: f64, out_rate: u32) {
         if self.done || self.paused {
             return;
         }
         // Glide gains and rate toward their targets.
-        if self.gains_until > now {
-            let left = (self.gains_until - now) as f32;
-            for (g, t) in self.gains.iter_mut().zip(self.target.iter()) {
-                *g += (*t - *g) / left;
+        if self.gliding {
+            if self.gains_until > now {
+                let left = ((self.gains_until - now) / step).max(1.0) as f32;
+                for (g, t) in self.gains.iter_mut().zip(self.target.iter()) {
+                    *g += (*t - *g) / left;
+                }
+            } else {
+                self.gains.copy_from_slice(&self.target);
+                self.gliding = false;
             }
-        } else if self.gains_until == now {
-            self.gains.copy_from_slice(&self.target);
         }
         if self.rate_until > now {
-            self.rate += (self.rate_target - self.rate) / (self.rate_until - now) as f64;
+            self.rate += (self.rate_target - self.rate) / ((self.rate_until - now) / step).max(1.0);
         } else {
             self.rate = self.rate_target;
         }
@@ -313,7 +398,15 @@ impl Voice {
             }
         }
 
-        self.pos += self.rate * f64::from(clip.rate) / f64::from(out_rate.max(1));
+        self.step(step, out_rate);
+    }
+
+    /// Move on by `frames` clock frames (back, if negative).
+    fn step(&mut self, frames: f64, out_rate: u32) {
+        self.pos += frames * self.rate * f64::from(self.clip.rate) / f64::from(out_rate.max(1));
+        if self.pos < self.start {
+            self.pos = self.start;
+        }
         if self.pos >= self.end {
             if self.looped && self.end > self.start {
                 self.pos = self.start + (self.pos - self.end) % (self.end - self.start);
@@ -407,6 +500,39 @@ mod tests {
         for (a, e) in out.iter().zip(expected) {
             assert!((a - e).abs() < 1e-6, "{out:?}");
         }
+    }
+
+    #[test]
+    fn a_steered_clock_moves_commands_and_sounds_together() {
+        let (mut mixer, mut tx, _rx) = mixer(100, 1);
+        let clip = ramp_clip(20);
+        mixer.control.set_speed(0.5);
+        tx.push(start(1, &clip, 2, vec![1.0])).ok().unwrap();
+        let mut out = vec![0.0; 8];
+        mixer.render(&mut out);
+        // Half speed: clock frame 2 is output frame 4, and the sound plays at half speed.
+        let expected = [0.0, 0.0, 0.0, 0.0, 0.0, 0.005, 0.01, 0.015];
+        for (a, e) in out.iter().zip(expected) {
+            assert!((a - e).abs() < 1e-6, "{out:?}");
+        }
+        assert_eq!((mixer.frame, mixer.clock()), (8, 4.0));
+
+        // A jump moves the clock and the sound alike.
+        mixer.control.set_speed(1.0);
+        mixer.control.jump(10.0);
+        let mut out = vec![0.0; 2];
+        mixer.render(&mut out);
+        assert_eq!(mixer.clock(), 16.0);
+        assert!((out[0] - 0.12).abs() < 1e-6, "{out:?}");
+        assert!((out[1] - 0.13).abs() < 1e-6, "{out:?}");
+        // Back again, and a jump past the end ends it.
+        mixer.control.jump(-4.0);
+        mixer.render(&mut out);
+        assert!((out[0] - 0.10).abs() < 1e-6, "{out:?}");
+        mixer.control.jump(50.0);
+        mixer.render(&mut out);
+        assert_eq!(out, [0.0, 0.0]);
+        assert_eq!(mixer.playing(), 0);
     }
 
     #[test]

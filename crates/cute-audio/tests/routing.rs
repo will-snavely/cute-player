@@ -68,6 +68,7 @@ fn patched_slots_shift_and_merge() {
             SlotRoute {
                 play: true,
                 first_channel: Some(1),
+                ..SlotRoute::default()
             },
         ),
         (
@@ -75,6 +76,7 @@ fn patched_slots_shift_and_merge() {
             SlotRoute {
                 play: true,
                 first_channel: Some(7),
+                ..SlotRoute::default()
             },
         ),
     ]);
@@ -92,6 +94,7 @@ fn patched_slots_shift_and_merge() {
         SlotRoute {
             play: true,
             first_channel: Some(1),
+            ..SlotRoute::default()
         },
     )]);
     let (_, warnings) = Routing::patched(&show, 8, &clash);
@@ -109,6 +112,7 @@ fn patched_slots_shift_and_merge() {
         SlotRoute {
             play: false,
             first_channel: Some(1),
+            ..SlotRoute::default()
         },
     )]);
     let (r, _) = Routing::patched(&show, 2, &off);
@@ -125,6 +129,7 @@ fn a_show_without_devices_can_start_further_along() {
         SlotRoute {
             play: true,
             first_channel: Some(3),
+            ..SlotRoute::default()
         },
     )]);
     let (r, warnings) = Routing::patched(&show, 4, &patch);
@@ -163,6 +168,7 @@ cue_lists: []",
         SlotRoute {
             play: true,
             first_channel: Some(1),
+            ..SlotRoute::default()
         },
     )]);
     let (r2, warnings) = Routing::patched(&show, 2, &patch);
@@ -172,4 +178,41 @@ cue_lists: []",
         (vec![0], vec![1])
     );
     assert!(dests(&r, "mains.L").is_empty());
+}
+
+#[test]
+fn each_interface_gets_its_own_slots() {
+    let show = load_str(SHOW).unwrap();
+    let patch = HashMap::from([
+        (
+            "desk".to_string(),
+            SlotRoute {
+                play: true,
+                ..SlotRoute::default()
+            },
+        ),
+        (
+            "booth".to_string(),
+            SlotRoute {
+                play: true,
+                first_channel: None,
+                interface: 1,
+            },
+        ),
+    ]);
+    // Both start at channel 1, but on different interfaces: no clash.
+    let (main, warnings) = Routing::patched_on(&show, 8, &patch, 0);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(dests(&main, "fx.1"), [4]);
+    assert_eq!(dests(&main, "default.1"), [0]);
+    let (second, warnings) = Routing::patched_on(&show, 2, &patch, 1);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(dests(&second, "fx.1"), [0, 1]);
+    assert!(dests(&second, "mains.L").is_empty());
+    assert!(
+        dests(&second, "default.1").is_empty(),
+        "defaults are the main interface's"
+    );
+    assert!(second.reaches(["fx.1".to_string()].iter()));
+    assert!(!second.reaches(["mains.L".to_string()].iter()));
 }

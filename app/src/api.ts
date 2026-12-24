@@ -29,9 +29,12 @@ export interface ShowView {
   path: string;
   /** The chosen media folder; null when the media is beside the show. */
   media_folder: string | null;
+  /** The main interface. */
   device: string;
   rate: number;
   channels: number;
+  /** Every interface it plays on, the main one first. */
+  interfaces: InterfaceView[];
   patch: PatchView;
   /** Video displays (windows) the show has; 0 when it has no pictures. */
   displays: number;
@@ -39,16 +42,24 @@ export interface ShowView {
   warnings: string[];
 }
 
-/** How one of the show's audio devices plays on the interface. */
+export interface InterfaceView {
+  name: string;
+  rate: number;
+  channels: number;
+}
+
+/** How one of the show's audio devices plays. */
 export interface SlotPatch {
   play: boolean;
   /** The interface channel the device's lowest routed channel lands on (null: where the show puts it). */
   first_channel: number | null;
+  /** Another interface to play on; null or absent: the main one. */
+  device?: string | null;
 }
 
-/** Where the show's audio devices play on this machine (one interface for now). */
+/** Where the show's audio devices play on this machine. */
 export interface Patch {
-  /** The interface; null: the system default. */
+  /** The main interface (its clock is the show's); null: the system default. */
   device: string | null;
   /** Show device id ("" when the show names none) -> how it plays. */
   slots: Record<string, SlotPatch>;
@@ -68,6 +79,8 @@ export interface SlotView {
   connected: boolean;
   /** How many channels its routes span. */
   needs: number;
+  /** The interface it plays on, if not the main one. */
+  device: string | null;
 }
 
 export interface PatchView {
@@ -87,10 +100,21 @@ export interface Run {
   duration: number | null;
 }
 
+/** Another interface, kept in time with the main one. */
+export interface Follower {
+  name: string;
+  /** Milliseconds ahead of the main interface, as heard (null: not measured yet). */
+  gap_ms: number | null;
+  /** Its speed trim, parts per million. */
+  trim_ppm: number;
+  jumps: number;
+}
+
 export interface Status {
   now: number;
   playheads: [string, string | null][];
   running: Run[];
+  followers: Follower[];
 }
 
 export interface CueEvent {

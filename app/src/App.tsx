@@ -183,7 +183,7 @@ export default function App() {
         setShowWarnings(true);
         // Made for devices that aren't here, and nothing saved: ask where it plays.
         const missingDevices = view.patch.slots.filter((s) => s.name && !s.connected);
-        if (view.patch.how === "default" && missingDevices.length > 0) {
+        if (view.patch.how !== "saved" && missingDevices.length > 0) {
           notify(
             `This show was made for ${missingDevices.map((s) => `“${s.name}”`).join(", ")}, which isn't connected: ` +
               `choose where it plays.`,
@@ -238,7 +238,7 @@ export default function App() {
       const current = showRef.current;
       if (!current) return;
       const slots = Object.fromEntries(
-        current.patch.slots.map((s) => [s.id, { play: s.play, first_channel: s.first_channel }]),
+        current.patch.slots.map((s) => [s.id, { play: s.play, first_channel: s.first_channel, device: s.device }]),
       );
       await applyPatch({ device: name, slots });
     },
@@ -432,7 +432,7 @@ export default function App() {
               Device patch…
             </MenuItem>
             <MenuSeparator />
-            <MenuNote heading>Interface</MenuNote>
+            <MenuNote heading>Main interface</MenuNote>
             {(() => {
               const locked = anythingRunning || switching || opening !== null;
               const current = show ? show.patch.device : device;
@@ -466,12 +466,27 @@ export default function App() {
                 <MenuSeparator />
                 <MenuNote>
                   Playing on {show.device} · {show.channels} ch · {show.rate} Hz
+                  {show.interfaces.length > 1 &&
+                    `, and ${show.interfaces
+                      .slice(1)
+                      .map((i) => `${i.name} (${i.channels} ch · ${i.rate} Hz)`)
+                      .join(", ")}`}
                   {show.patch.how === "saved"
                     ? " · patch saved for this show"
                     : show.patch.how === "matched"
                       ? " · matched by the show's device name"
                       : ""}
                 </MenuNote>
+                {status?.followers.map((f) => (
+                  <MenuNote key={f.name}>
+                    {f.name}:{" "}
+                    {f.gap_ms === null
+                      ? "finding the main interface's time…"
+                      : `${Math.abs(f.gap_ms).toFixed(1)} ms ${f.gap_ms >= 0 ? "ahead of" : "behind"} the main interface`}
+                    {` · speed ${f.trim_ppm >= 0 ? "+" : ""}${f.trim_ppm.toFixed(0)} ppm`}
+                    {f.jumps > 1 ? ` · jumped ${f.jumps} times` : ""}
+                  </MenuNote>
+                ))}
               </>
             )}
           </Menu>
@@ -494,6 +509,7 @@ export default function App() {
             <strong>{show.title || baseName(show.path)}</strong>
             <span className="muted">
               {show.device}
+              {show.interfaces.length > 1 ? ` + ${show.interfaces.length - 1}` : ""}
               {show.media_folder ? ` · media: ${baseName(show.media_folder)}` : ""}
               {show.displays > 0 ? ` · ${show.displays} display${show.displays === 1 ? "" : "s"}` : ""}
             </span>

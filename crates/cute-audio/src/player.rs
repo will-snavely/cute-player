@@ -25,13 +25,15 @@ pub struct Routing {
     pub map: HashMap<String, Vec<usize>>,
 }
 
-/// How one of the show's audio devices (a slot) plays on the interface.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// How one of the show's audio devices (a slot) plays on an interface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SlotRoute {
     pub play: bool,
     /// The interface channel (from 1) the slot's lowest routed channel lands
     /// on; its other channels keep their spacing. None: where the show puts it.
     pub first_channel: Option<u32>,
+    /// Which interface: 0 is the main one.
+    pub interface: usize,
 }
 
 /// One of the show's audio devices, as a slot to patch.
@@ -85,22 +87,34 @@ impl Routing {
         Routing::patched(show, device_channels, &HashMap::new())
     }
 
-    /// Every slot that plays, merged onto one interface: each slot's channels
-    /// moved so its lowest lands on its `first_channel`. Slots not in `patch`
-    /// keep the default: the first plays where the show puts it, the others
-    /// don't play.
+    /// The main interface's routing: see [`Routing::patched_on`].
     pub fn patched(
         show: &Show,
         device_channels: usize,
         patch: &HashMap<String, SlotRoute>,
     ) -> (Routing, Vec<String>) {
+        Routing::patched_on(show, device_channels, patch, 0)
+    }
+
+    /// Every slot that plays on `interface`, merged: each slot's channels
+    /// moved so its lowest lands on its `first_channel`. Slots not in `patch`
+    /// keep the default: the first plays on the main interface where the show
+    /// puts it, the others don't play.
+    pub fn patched_on(
+        show: &Show,
+        device_channels: usize,
+        patch: &HashMap<String, SlotRoute>,
+        interface: usize,
+    ) -> (Routing, Vec<String>) {
         let mut map: HashMap<String, Vec<usize>> = HashMap::new();
         let mut warnings = Vec::new();
         let route = |id: &str, index: usize| {
-            patch.get(id).copied().unwrap_or(SlotRoute {
+            let mut route = patch.get(id).copied().unwrap_or(SlotRoute {
                 play: index == 0,
-                first_channel: None,
-            })
+                ..SlotRoute::default()
+            });
+            route.play &= route.interface == interface;
+            route
         };
         let lowest: HashMap<String, u32> =
             slots(show).into_iter().map(|s| (s.id, s.lowest)).collect();
@@ -177,8 +191,10 @@ impl Routing {
                     .join(" and ")
             ));
         }
-        for i in 1..=device_channels.max(1) {
-            map.insert(format!("default.{i}"), vec![i - 1]);
+        if interface == 0 {
+            for i in 1..=device_channels.max(1) {
+                map.insert(format!("default.{i}"), vec![i - 1]);
+            }
         }
         for (name, dests) in &mut map {
             if dests.iter().any(|&d| d >= device_channels) {
@@ -197,6 +213,11 @@ impl Routing {
             },
             warnings,
         )
+    }
+
+    /// Whether any of these logical outputs ("mains.L") plays here.
+    pub fn reaches<'a>(&self, mut names: impl Iterator<Item = &'a String>) -> bool {
+        names.any(|n| self.map.get(n).is_some_and(|d| !d.is_empty()))
     }
 
     /// A voice's gain table (`[device channel * file channels + file channel]`) from the engine's values.
@@ -346,26 +367,59 @@ pub fn engine_for(show: Show, media: &LoadedMedia) -> Result<Engine, EngineError
 struct Voice {
     id: VoiceId,
     channels: usize,
+    /// The lanes it plays in.
+    lanes: Vec<usize>,
 }
 
-/// Plays audio cues (and video cues' sound) through the mixer.
-///
-/// Times become mixer frames: show time `t` is frame `t * rate`, so whoever
-/// drives the [`Runner`](cute_engine::Runner) must keep show time on the
-/// mixer's clock (frames played / rate, plus a lookahead).
-pub struct AudioOutput {
-    pub rate: u32,
-    pub routing: Routing,
-    clips: HashMap<String, Arc<Clip>>,
+/// One mixer (one interface) and how the show's outputs reach it.
+struct Lane {
+    rate: u32,
+    routing: Routing,
     commands: rtrb::Producer<Command>,
     garbage: rtrb::Consumer<Garbage>,
-    voices: HashMap<String, Voice>,
-    next_id: VoiceId,
     /// Commands the mixer's queue had no room for, sent on the next sync.
     backlog: Vec<Command>,
 }
 
+impl Lane {
+    fn frame_of(&self, t: f64) -> u64 {
+        (t * f64::from(self.rate)).round().max(0.0) as u64
+    }
+
+    fn send(&mut self, command: Command) {
+        if !self.backlog.is_empty() {
+            self.backlog.push(command);
+            return;
+        }
+        if let Err(rtrb::PushError::Full(command)) = self.commands.push(command) {
+            self.backlog.push(command);
+        }
+    }
+
+    fn flush(&mut self) {
+        while self.garbage.pop().is_ok() {}
+        let backlog = std::mem::take(&mut self.backlog);
+        for command in backlog {
+            self.send(command);
+        }
+    }
+}
+
+/// Plays audio cues (and video cues' sound) through one mixer per interface.
+///
+/// Times become mixer frames: show time `t` is frame `t * rate`, so whoever
+/// drives the [`Runner`](cute_engine::Runner) must keep show time on the
+/// first mixer's clock (frames played / rate, plus a lookahead), and keep
+/// any others' clocks with it (see [`ClockSync`](crate::sync::ClockSync)).
+pub struct AudioOutput {
+    lanes: Vec<Lane>,
+    clips: HashMap<String, Arc<Clip>>,
+    voices: HashMap<String, Voice>,
+    next_id: VoiceId,
+}
+
 impl AudioOutput {
+    /// Playing through one mixer: the main interface.
     pub fn new(
         clips: HashMap<String, Arc<Clip>>,
         routing: Routing,
@@ -374,19 +428,44 @@ impl AudioOutput {
         garbage: rtrb::Consumer<Garbage>,
     ) -> AudioOutput {
         AudioOutput {
-            rate,
-            routing,
+            lanes: Vec::new(),
             clips,
-            commands,
-            garbage,
             voices: HashMap::new(),
             next_id: 1,
-            backlog: Vec::new(),
         }
+        .with_mixer(routing, rate, commands, garbage)
     }
 
+    /// Also play through another mixer (another interface).
+    pub fn with_mixer(
+        mut self,
+        routing: Routing,
+        rate: u32,
+        commands: rtrb::Producer<Command>,
+        garbage: rtrb::Consumer<Garbage>,
+    ) -> AudioOutput {
+        self.lanes.push(Lane {
+            rate,
+            routing,
+            commands,
+            garbage,
+            backlog: Vec::new(),
+        });
+        self
+    }
+
+    /// The main mixer's frame for show time `t`.
     pub fn frame_of(&self, t: f64) -> u64 {
-        (t * f64::from(self.rate)).round().max(0.0) as u64
+        self.lanes[0].frame_of(t)
+    }
+
+    /// Send to each of a voice's lanes, at show time `t`.
+    fn send_all(&mut self, lanes: &[usize], t: f64, make: impl Fn(u64) -> Command) {
+        for &l in lanes {
+            let lane = &mut self.lanes[l];
+            let command = make(lane.frame_of(t));
+            lane.send(command);
+        }
     }
 }
 
@@ -410,7 +489,7 @@ impl CueOutput for AudioOutput {
 
     fn event(&mut self, cx: &mut Cx, cue: &Cue, event: &Event) {
         let cue_id = cue.id.clone();
-        let at = self.frame_of(event.at);
+        let t = event.at;
         match event.kind {
             EventKind::Action => {
                 let Some(playback) = cue.playback() else {
@@ -423,44 +502,65 @@ impl CueOutput for AudioOutput {
                     return;
                 };
                 let channels = clip.channels as usize;
-                let gains = self.routing.gains(&values, channels);
                 let file_rate = f64::from(clip.rate);
                 let end = playback.end.map_or(clip.frames() as f64, |e| {
                     (e * file_rate).min(clip.frames() as f64)
                 });
                 let id = self.next_id;
                 self.next_id += 1;
-                if let Some(old) = self.voices.insert(cue_id, Voice { id, channels }) {
-                    self.send(Command::Stop { id: old.id, at });
+                // Only the interfaces its outputs reach (the first, if none do,
+                // so it still runs its course somewhere).
+                let mut lanes: Vec<usize> = (0..self.lanes.len())
+                    .filter(|&l| {
+                        self.lanes[l]
+                            .routing
+                            .reaches(values.gains.iter().map(|(n, _)| n))
+                    })
+                    .collect();
+                if lanes.is_empty() {
+                    lanes.push(0);
                 }
-                self.send(Command::Start {
+                let voice = Voice {
                     id,
-                    clip,
-                    at,
-                    start: playback.start * file_rate,
-                    end,
-                    // The engine ends play counts and devamps: the voice just loops until told.
-                    looped: playback.looped || playback.play_count > 1,
-                    rate: values.rate,
-                    target: gains.clone(),
-                    gains,
-                });
+                    channels,
+                    lanes: lanes.clone(),
+                };
+                if let Some(old) = self.voices.insert(cue_id, voice) {
+                    self.send_all(&old.lanes, t, |at| Command::Stop { id: old.id, at });
+                }
+                for l in lanes {
+                    let lane = &mut self.lanes[l];
+                    let gains = lane.routing.gains(&values, channels);
+                    let at = lane.frame_of(t);
+                    lane.send(Command::Start {
+                        id,
+                        clip: clip.clone(),
+                        at,
+                        start: playback.start * file_rate,
+                        end,
+                        // The engine ends play counts and devamps: the voice just loops until told.
+                        looped: playback.looped || playback.play_count > 1,
+                        rate: values.rate,
+                        target: gains.clone(),
+                        gains,
+                    });
+                }
             }
             EventKind::End | EventKind::Stopped => {
                 if let Some(voice) = self.voices.remove(&cue_id) {
-                    self.send(Command::Stop { id: voice.id, at });
+                    self.send_all(&voice.lanes, t, |at| Command::Stop { id: voice.id, at });
                 }
             }
             EventKind::Paused => {
                 if let Some(voice) = self.voices.get(&cue_id) {
-                    let id = voice.id;
-                    self.send(Command::Pause { id, at });
+                    let (id, lanes) = (voice.id, voice.lanes.clone());
+                    self.send_all(&lanes, t, |at| Command::Pause { id, at });
                 }
             }
             EventKind::Resumed => {
                 if let Some(voice) = self.voices.get(&cue_id) {
-                    let id = voice.id;
-                    self.send(Command::Resume { id, at });
+                    let (id, lanes) = (voice.id, voice.lanes.clone());
+                    self.send_all(&lanes, t, |at| Command::Resume { id, at });
                 }
             }
             _ => {}
@@ -469,42 +569,29 @@ impl CueOutput for AudioOutput {
 
     /// Refresh every sound's gains and rate for `cx.engine.now`.
     fn sync(&mut self, cx: &mut Cx) {
-        while self.garbage.pop().is_ok() {}
-        let at = self.frame_of(cx.engine.now);
-        let cues: Vec<String> = self.voices.keys().cloned().collect();
-        for cue in cues {
-            let Some(values) = cx.engine.values(&cue) else {
+        let t = cx.engine.now;
+        for (cue, voice) in &self.voices {
+            let Some(values) = cx.engine.values(cue) else {
                 continue;
             };
-            let voice = &self.voices[&cue];
-            let (id, channels) = (voice.id, voice.channels);
-            let gains = self.routing.gains(&values, channels);
-            self.send(Command::Gains { id, at, gains });
-            self.send(Command::Rate {
-                id,
-                at,
-                rate: values.rate,
-            });
+            for &l in &voice.lanes {
+                let lane = &mut self.lanes[l];
+                let at = lane.frame_of(t);
+                let gains = lane.routing.gains(&values, voice.channels);
+                lane.send(Command::Gains {
+                    id: voice.id,
+                    at,
+                    gains,
+                });
+                lane.send(Command::Rate {
+                    id: voice.id,
+                    at,
+                    rate: values.rate,
+                });
+            }
         }
-        self.flush();
-    }
-}
-
-impl AudioOutput {
-    fn send(&mut self, command: Command) {
-        if !self.backlog.is_empty() {
-            self.backlog.push(command);
-            return;
-        }
-        if let Err(rtrb::PushError::Full(command)) = self.commands.push(command) {
-            self.backlog.push(command);
-        }
-    }
-
-    fn flush(&mut self) {
-        let backlog = std::mem::take(&mut self.backlog);
-        for command in backlog {
-            self.send(command);
+        for lane in &mut self.lanes {
+            lane.flush();
         }
     }
 }

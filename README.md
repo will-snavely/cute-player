@@ -56,13 +56,25 @@ show.
 - Routing: a cue's matrix and send levels (cute's `outputs`) feed the
   show's logical outputs; the show's `audio.devices` map them to device
   channels, or else the outputs' channels go to the device's in order. The
-  devices are patched onto the one interface the player plays on (see the
-  desktop app's device patch); without a patch, the first device plays,
-  on the channels the show gives it.
+  devices are patched onto this computer's interfaces (see the desktop
+  app's device patch); without a patch, the first device plays on the main
+  interface, on the channels the show gives it.
+- Several interfaces: each gets its own mixer and stream, and a sound plays
+  in the mixers its outputs reach. The main interface's clock is the
+  show's. Every interface has its own crystal, so the others drift (a few
+  milliseconds a minute) and start at different moments: each is kept in
+  time with the main one, as heard (allowing for their latencies). A big
+  gap, as when it starts, is jumped; drift is trimmed by running it a touch
+  faster or slower (at most 0.2%, a few cents: below hearing), which it
+  learns. A wobble in a callback's timing is ignored unless it lasts. The
+  Audio menu shows how far each is from the main one.
 
 Not yet: keeping pitch while changing rate (it shifts), resampling better
-than linear, streaming very long files, playing on more than one interface
-at once, choosing buffer size or sample rate.
+than linear, streaming very long files, choosing buffer size or sample
+rate. Timing between interfaces rests on the latency each stream
+reports; on Windows (WASAPI shared mode) that measurement now and then
+steps by about a buffer (8–10 ms), and the follower trims (or, past 20 ms,
+jumps) to follow it, so interfaces may for a while be up to a buffer apart.
 
 Planned: MIDI/OSC/timecode triggers, lighting (Art-Net, sACN, USB DMX).
 
@@ -113,16 +125,19 @@ Open a show (or drop it on the window), and run it:
   played yet) are listed before the show starts.
 - **Device patch:** a show names the devices it was made for
   (`audio.devices`, each with the `name` its computer gave it); this computer
-  may have others. **Audio → Device patch…** chooses the interface the show
-  plays on and, for each of the show's devices, whether it plays and the
-  interface channel its lowest channel lands on (its channels keep their
-  spacing). So a show made for channels 3–4 of a Focusrite can play on 1–2
-  of a laptop's speakers. Two devices on the same channels, or channels the
-  interface hasn't got, are shown in the dialog and listed before the show.
-  Changes apply to the open show, keeping each list's standby cue; they're
-  locked while cues run.
-- With no saved patch, a show device whose name matches a connected
-  interface's (a part of the name will do) plays on it; else the first
+  may have others. **Audio → Device patch…** chooses the main interface (it
+  keeps the show's time) and, for each of the show's devices, whether it
+  plays, on which interface (the main one or another), and the interface
+  channel its lowest channel lands on (its channels keep their spacing). So
+  a show made for channels 3–4 of a Focusrite can play on 1–2 of a laptop's
+  speakers, and its lobby device on a USB speaker at the same time. Two
+  devices on the same channels of an interface, channels it hasn't got, or
+  an interface that isn't connected are shown in the dialog and listed
+  before the show. Changes apply to the open show, keeping each list's
+  standby cue; they're locked while cues run.
+- With no saved patch, each show device whose name matches a connected
+  interface's (a part of the name will do) plays on it, the first such being
+  the main interface; the others are silent. If none match, the first
   device plays on the interface chosen in **Audio** (System default follows
   the system's choice). If the show names a device that isn't connected, the
   patch dialog opens. The patch is remembered for each show.

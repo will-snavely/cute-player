@@ -14,6 +14,7 @@ pub mod output;
 pub mod player;
 pub mod probe;
 pub mod render;
+pub mod sync;
 
 pub use decode::{Clip, decode_file, decode_sound, write_wav};
 pub use media::MediaFiles;
