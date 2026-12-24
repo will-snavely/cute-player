@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>cute player: identify</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #14161a;
+        color: #fff;
+        font-family: system-ui, sans-serif;
+        overflow: hidden;
+        cursor: default;
+        user-select: none;
+      }
+      body {
+        box-sizing: border-box;
+        border: 6px solid #e0a030;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+      }
+      #number {
+        font-size: 120px;
+        font-weight: 700;
+        line-height: 1;
+      }
+      #name {
+        font-size: 20px;
+      }
+      #size {
+        font-size: 15px;
+        color: #aab;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="number"></div>
+    <div id="name"></div>
+    <div id="size"></div>
+    <script type="module" src="/src/identify.ts"></script>
+  </body>
+</html>

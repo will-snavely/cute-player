@@ -23,6 +23,7 @@ cute-video = { path = "../../crates/cute-video" }
 tauri = { version = "2", features = ["protocol-asset"] }
 tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 # The mixer's queues (the same version cute-audio uses).
 rtrb = "0.3"
 

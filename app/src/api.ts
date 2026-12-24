@@ -131,6 +131,53 @@ export interface Device {
   default: boolean;
 }
 
+/** A monitor's name and place on the desktop (physical pixels). */
+export interface MonitorRef {
+  name: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** A connected monitor, numbered left to right as Identify shows them. */
+export interface MonitorInfo extends MonitorRef {
+  number: number;
+  primary: boolean;
+  scale: number;
+}
+
+/** Where a video display shows. */
+export type Placement = { show: "monitor"; monitor: MonitorRef } | { show: "window" } | { show: "off" };
+
+/** Display id -> where it shows; displays not here are placed by the show's monitor names. */
+export interface DisplayPatch {
+  displays: Record<string, Placement>;
+}
+
+export interface DisplaySlotView {
+  id: string;
+  /** The monitor the show names for it ("" for none). */
+  name: string;
+  named_connected: boolean;
+  stage: string;
+  /** The size of the part of the stage it shows. */
+  width: number;
+  height: number;
+  show: "monitor" | "window" | "off";
+  /** Index into the view's monitors. */
+  monitor: number | null;
+  /** The saved monitor it should be on, when that isn't connected. */
+  missing: MonitorRef | null;
+}
+
+export interface DisplayPatchView {
+  /** Whether a patch is saved for the show (else its monitor names decide). */
+  saved: boolean;
+  monitors: MonitorInfo[];
+  displays: DisplaySlotView[];
+}
+
 /** Why a show didn't open (open_show's error). */
 export type OpenError =
   | { kind: "missing_media"; message: string; missing: string[]; folder: string | null }
@@ -145,9 +192,14 @@ export function errorText(e: unknown): string {
 
 export const player = {
   /** `patch`: the one saved for this show, if any; else the show's device names are
-   * matched, or `fallbackDevice` plays. */
-  open: (path: string, mediaFolder: string | null, patch: Patch | null, fallbackDevice: string | null) =>
-    invoke<ShowView>("open_show", { path, mediaFolder, patch, fallbackDevice }),
+   * matched, or `fallbackDevice` plays. `displayPatch`: likewise for its video displays. */
+  open: (
+    path: string,
+    mediaFolder: string | null,
+    patch: Patch | null,
+    fallbackDevice: string | null,
+    displayPatch: DisplayPatch | null,
+  ) => invoke<ShowView>("open_show", { path, mediaFolder, patch, fallbackDevice, displayPatch }),
   setPatch: (patch: Patch) => invoke<ShowView>("set_patch", { patch }),
   initial: () => invoke<string | null>("initial_show"),
   close: () => invoke<void>("close_show"),
@@ -159,6 +211,11 @@ export const player = {
   pause: (cue: string) => invoke<void>("pause", { cue }),
   resume: (cue: string) => invoke<void>("resume", { cue }),
   standby: (list: string, cue: string | null) => invoke<void>("standby", { list, cue }),
+  displayPatch: () => invoke<DisplayPatchView>("display_patch"),
+  /** null: place displays by the show's monitor names. */
+  setDisplayPatch: (patch: DisplayPatch | null) =>
+    invoke<{ view: DisplayPatchView; warnings: string[] }>("set_display_patch", { patch }),
+  identifyMonitors: () => invoke<void>("identify_monitors"),
   /** Reopen closed video display windows; returns warnings. */
   showDisplays: () => invoke<string[]>("show_displays"),
 };

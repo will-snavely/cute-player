@@ -559,6 +559,7 @@ tr.paused .fill {
   margin: 0.8rem 0;
 }
 .patch-interface select,
+.patch-table select,
 .patch-table input[type="number"] {
   font: inherit;
   color: var(--text);
@@ -569,6 +570,25 @@ tr.paused .fill {
 }
 .patch-interface select {
   min-width: 18rem;
+}
+.patch-table select {
+  max-width: 22rem;
+}
+/* The display patch's list of monitors. */
+.patch-monitors {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.8rem;
+  margin: 0.8rem 0;
+}
+.patch-monitors ul {
+  flex: 1;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.patch-monitors li {
+  padding: 0.1rem 0;
 }
 .patch-table {
   width: 100%;

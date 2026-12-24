@@ -46,8 +46,12 @@ fn open_show(
     media_folder: Option<String>,
     patch: Option<Patch>,
     fallback_device: Option<String>,
+    display_patch: Option<video::DisplayPatch>,
+    placements: State<'_, video::Placements>,
 ) -> Result<ShowView, OpenError> {
     let loaded = control::load(&PathBuf::from(path), media_folder.map(PathBuf::from))?;
+    // Read by the control thread as it opens the show's display windows.
+    *placements.0.lock().expect("placements lock") = display_patch;
     let (patch, how) = match patch {
         Some(p) => (p, PatchHow::Saved),
         None => control::auto_patch(loaded.show(), fallback_device),
@@ -110,6 +114,48 @@ fn display_problem(app: AppHandle, message: String) {
     let _ = app.emit_to("main", "player-error", message);
 }
 
+/// The open show's displays, the monitors, and where each display shows.
+#[tauri::command(async)]
+fn display_patch(app: AppHandle, shared: State<'_, video::Shared>) -> video::DisplayPatchView {
+    let batch = shared.catch_up();
+    video::patch_view(&app, batch.messages.first())
+}
+
+#[derive(Serialize)]
+struct DisplayPatchResult {
+    view: video::DisplayPatchView,
+    warnings: Vec<String>,
+}
+
+/// Place the open show's displays by `patch` (None: by the show's monitor
+/// names), moving windows already open. Fine while cues run.
+#[tauri::command(async)]
+fn set_display_patch(
+    app: AppHandle,
+    shared: State<'_, video::Shared>,
+    placements: State<'_, video::Placements>,
+    patch: Option<video::DisplayPatch>,
+) -> DisplayPatchResult {
+    *placements.0.lock().expect("placements lock") = patch;
+    let batch = shared.catch_up();
+    let setup = batch.messages.first();
+    let warnings = match setup {
+        Some(setup @ cute_video::Message::Setup { .. }) => video::open_windows(&app, Some(setup)),
+        _ => Vec::new(),
+    };
+    DisplayPatchResult {
+        view: video::patch_view(&app, setup),
+        warnings,
+    }
+}
+
+/// Show each monitor's number and name on it for a few seconds. (Async: on
+/// Windows, making a window in a synchronous command deadlocks.)
+#[tauri::command(async)]
+fn identify_monitors(app: AppHandle) -> Result<(), String> {
+    video::identify(&app)
+}
+
 /// Reopen display windows that were closed. Returns warnings.
 #[tauri::command(async)]
 fn show_displays(app: AppHandle, shared: State<'_, video::Shared>) -> Vec<String> {
@@ -163,6 +209,7 @@ fn main() {
             let control = control::spawn(app.handle().clone(), shared.clone());
             app.manage(Control(control));
             app.manage(shared);
+            app.manage(video::Placements::default());
             let initial = std::env::args_os()
                 .nth(1)
                 .map(PathBuf::from)
@@ -180,6 +227,9 @@ fn main() {
             video_hello,
             display_problem,
             show_displays,
+            display_patch,
+            set_display_patch,
+            identify_monitors,
             go,
             start,
             stop,

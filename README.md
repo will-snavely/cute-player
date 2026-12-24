@@ -83,12 +83,16 @@ Planned: MIDI/OSC/timecode triggers, lighting (Art-Net, sACN, USB DMX).
 The desktop app shows video and image cues; the command line plays only a
 video's sound.
 
-- Each of the show's `video.displays` gets a window: one whose `name`
-  matches a monitor's (as the system names it, e.g. `\\.\DISPLAY2` on
-  Windows; a part of the name will do) fills that monitor; others open as
-  ordinary windows, as previews. A show with video cues and no displays (or
-  no stages) gets a preview window of a 1920×1080 stage. **Video → Show
-  display windows** reopens closed windows.
+- Each of the show's `video.displays` gets a window, placed by the display
+  patch (below). Without one, a display whose `name` matches a monitor's (as
+  the system names it, e.g. `\\.\DISPLAY2` on Windows; a part of the name
+  will do) fills that monitor; others open as ordinary windows, as
+  previews. A show with video cues and no displays (or no stages) gets a
+  preview window of a 1920×1080 stage. **Video → Show display windows**
+  reopens closed windows.
+- Every display window follows the show's clock (the main audio
+  interface's), so monitors on different graphics cards keep time with the
+  sound alike; there's no clock to steer between them.
 - A display window draws its `region` of its stage. Cues are placed as
   cute's format says: `layer` (then later on top), `opacity`, `fit`,
   `position`, `scale`, `rotation`.
@@ -118,8 +122,21 @@ Open a show (or drop it on the window), and run it:
 - **Space** GO · **Esc** stop all (twice: at once) · **↑ ↓** move standby ·
   click a cue to stand it by · **Ctrl+O** open.
 - The menus: **Show** (open, recent shows, reload, close), **Media** (the
-  media folder), **Audio** (the device patch and interface) and **Video** (display
-  windows). Space and Esc keep working while a menu is open.
+  media folder), **Audio** (the device patch and interface) and **Video** (the
+  display patch, identifying monitors, display windows). Space and Esc keep
+  working while a menu is open.
+- **Display patch:** **Video → Display patch…** says where each of the
+  show's displays shows on this computer: full screen on a monitor, in a
+  window, or off. Monitors are listed with their size and place, numbered
+  left to right; **Identify** shows each one's number on it for a few
+  seconds. Two displays on one monitor, a monitor shaped differently from
+  the display's picture (it's fitted, with bars), or a saved monitor that
+  isn't connected (the display then shows in a window) are pointed out. A
+  saved monitor is found again by where it is and its size, so it survives
+  Windows renumbering `\\.\DISPLAYn`, else by name. Changes apply at once,
+  even mid-show: windows move. The patch is remembered for each show; if
+  the show names a monitor that isn't connected and nothing is saved, the
+  dialog opens. **Use the show's names** forgets the saved patch.
 - Running cues show elapsed and remaining time; each can be paused or
   stopped. Problems found while loading (missing outputs, cues that aren't
   played yet) are listed before the show starts.
