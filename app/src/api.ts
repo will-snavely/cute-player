@@ -40,6 +40,8 @@ export interface ShowView {
   displays: number;
   lists: CueListView[];
   warnings: string[];
+  /** Problems placing the display windows; placing them again replaces these. */
+  display_warnings: string[];
 }
 
 export interface InterfaceView {

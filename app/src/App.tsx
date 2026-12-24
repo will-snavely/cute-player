@@ -328,6 +328,13 @@ export default function App() {
       .catch((e) => notify(errorText(e)));
   }, [notify]);
 
+  /** The display windows were placed again: their problems now are these
+   *  (the old ones are gone). Shown under "Before the show". */
+  const replaceDisplayWarnings = useCallback((warnings: string[]) => {
+    setShow((s) => (s ? { ...s, display_warnings: warnings } : s));
+    if (warnings.length > 0) setShowWarnings(true);
+  }, []);
+
   /** Place the displays by `patch` (null: by the show's names), and save it for the show. */
   const applyDisplayPatch = useCallback(
     async (patch: DisplayPatch | null) => {
@@ -337,12 +344,12 @@ export default function App() {
       try {
         const { warnings } = await player.setDisplayPatch(patch);
         saveDisplayPatch(current.path, patch);
-        warnings.forEach(notify);
+        replaceDisplayWarnings(warnings);
       } catch (e) {
         notify(errorText(e));
       }
     },
-    [notify],
+    [notify, replaceDisplayWarnings],
   );
 
   const identifyMonitors = useCallback(() => {
@@ -352,9 +359,9 @@ export default function App() {
   const showDisplays = useCallback(() => {
     void player
       .showDisplays()
-      .then((warnings) => warnings.forEach(notify))
+      .then(replaceDisplayWarnings)
       .catch((e) => notify(errorText(e)));
-  }, [notify]);
+  }, [notify, replaceDisplayWarnings]);
 
   const chooseFile = useCallback(async () => {
     const path = await openDialog({
@@ -384,6 +391,7 @@ export default function App() {
   }, [load]);
 
   const list = show?.lists.find((l) => l.id === listId) ?? show?.lists[0] ?? null;
+  const warnings = show ? [...show.warnings, ...show.display_warnings] : [];
   const playhead = list ? (status?.playheads.find(([l]) => l === list.id)?.[1] ?? list.cues[0]?.id ?? null) : null;
   const running = new Map<string, Run>((status?.running ?? []).map((r) => [r.cue, r]));
   const call = useCallback((p: Promise<void>) => void p.catch((e) => notify(errorText(e))), [notify]);
@@ -695,14 +703,14 @@ export default function App() {
             </nav>
           )}
 
-          {show.warnings.length > 0 && showWarnings && (
+          {warnings.length > 0 && showWarnings && (
             <section className="warnings">
               <button className="close" onClick={() => setShowWarnings(false)} aria-label="Hide warnings">
                 ×
               </button>
               <strong>Before the show</strong>
               <ul>
-                {show.warnings.map((w, i) => (
+                {warnings.map((w, i) => (
                   <li key={i}>{w}</li>
                 ))}
               </ul>

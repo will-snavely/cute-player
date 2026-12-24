@@ -292,6 +292,9 @@ pub struct ShowView {
     pub displays: usize,
     pub lists: Vec<ListView>,
     pub warnings: Vec<String>,
+    /// Problems placing the display windows (a monitor that isn't
+    /// connected...): apart, since placing them again replaces these.
+    pub display_warnings: Vec<String>,
 }
 
 #[derive(Serialize, Clone)]
@@ -701,6 +704,7 @@ fn open(
             })
             .collect(),
         warnings,
+        display_warnings: Vec::new(),
     };
     // Pictures: the display windows draw them; the pages load the files.
     let pictures = if media.pictures.is_empty() {
@@ -751,7 +755,7 @@ fn open(
             view.displays = displays.len();
         }
         runner.add(Box::new(output));
-        view.warnings.extend(video::open_windows(app, Some(&setup)));
+        view.display_warnings = video::open_windows(app, Some(&setup));
     } else {
         video::close_windows(app);
     }
