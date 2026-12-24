@@ -3,7 +3,9 @@
 use cute_audio::mixer::mixer;
 use cute_audio::output;
 use cute_audio::render::{Action, render as render_show};
-use cute_audio::{AudioOutput, MediaFiles, Routing, engine_for, load_media, show_time, write_wav};
+use cute_audio::{
+    AudioOutput, LoadedMedia, MediaFiles, Routing, engine_for, load_media, show_time, write_wav,
+};
 use cute_engine::Runner;
 use cute_engine::show::Show;
 use cute_engine::{Event, EventKind};
@@ -11,7 +13,6 @@ use std::collections::HashMap;
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -63,23 +64,23 @@ pub fn media_files(show: &Show, path: &Path, args: &[&str]) -> Result<MediaFiles
 }
 
 /// Load a show and decode its sounds, saying how long it took.
-fn load(
-    path: &Path,
-    args: &[&str],
-) -> Result<(Show, HashMap<String, Arc<cute_audio::Clip>>), String> {
+fn load(path: &Path, args: &[&str]) -> Result<(Show, LoadedMedia), String> {
     let show = cute_engine::load_file(path).map_err(|e| e.to_string())?;
     let started = Instant::now();
     let files = media_files(&show, path, args)?;
-    let clips = load_media(&show, &files).map_err(|errors| errors.join("\n       "))?;
-    if !clips.is_empty() {
-        let seconds: f64 = clips.values().map(|c| c.length()).sum();
+    let media = load_media(&show, &files).map_err(|errors| errors.join("\n       "))?;
+    if !media.clips.is_empty() {
+        let seconds: f64 = media.clips.values().map(|c| c.length()).sum();
         println!(
             "Loaded {} sound(s), {seconds:.1} s of audio, in {:.1} s.",
-            clips.len(),
+            media.clips.len(),
             started.elapsed().as_secs_f64()
         );
     }
-    Ok((show, clips))
+    for w in &media.warnings {
+        println!("  warning: {w}");
+    }
+    Ok((show, media))
 }
 
 fn label(show: &Show, id: &str) -> String {
@@ -124,7 +125,7 @@ pub fn devices() -> ExitCode {
 pub fn render(path: &Path, out: &Path, args: &[&str]) -> ExitCode {
     let result = (|| -> Result<(), String> {
         let opts = options(args)?;
-        let (show, clips) = load(path, args)?;
+        let (show, media) = load(path, args)?;
         let mut script = Vec::new();
         for step in opts.get("do").into_iter().flatten() {
             let words: Vec<&str> = step.split_whitespace().collect();
@@ -158,7 +159,7 @@ pub fn render(path: &Path, out: &Path, args: &[&str]) -> ExitCode {
         let length = number(&opts, "length")?;
         let shown = show.clone();
         let rendered =
-            render_show(show, clips, &script, rate, channels, length).map_err(|e| e.to_string())?;
+            render_show(show, media, &script, rate, channels, length).map_err(|e| e.to_string())?;
         for w in &rendered.warnings {
             println!("  warning: {w}");
         }
@@ -188,7 +189,7 @@ const HELP: &str = "  Enter / go [list]   GO (on the first list, or the one name
 pub fn run(path: &Path, args: &[&str]) -> ExitCode {
     let result = (|| -> Result<(), String> {
         let opts = options(args)?;
-        let (show, clips) = load(path, args)?;
+        let (show, media) = load(path, args)?;
         let first_list = show
             .cue_lists
             .first()
@@ -205,10 +206,14 @@ pub fn run(path: &Path, args: &[&str]) -> ExitCode {
             println!("  warning: {w}");
         }
         let shown = show.clone();
-        let engine = engine_for(show, &clips).map_err(|e| e.to_string())?;
+        let engine = engine_for(show, &media).map_err(|e| e.to_string())?;
         let (mix, commands, garbage) = mixer(rate, channels);
         let mut runner = Runner::new(engine).with(Box::new(AudioOutput::new(
-            clips, routing, rate, commands, garbage,
+            media.clips,
+            routing,
+            rate,
+            commands,
+            garbage,
         )));
         for line in runner.unplayed() {
             println!("  note: {line}");

@@ -18,7 +18,9 @@ tauri-build = { version = "2.8", features = [] }
 [dependencies]
 cute-engine.workspace = true
 cute-audio = { path = "../../crates/cute-audio" }
-tauri = { version = "2", features = [] }
+cute-video = { path = "../../crates/cute-video" }
+# protocol-asset: display windows load the show's pictures (each file allowed as the show opens).
+tauri = { version = "2", features = ["protocol-asset"] }
 tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 # The mixer's queues (the same version cute-audio uses).

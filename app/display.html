@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>cute player display</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #000;
+        overflow: hidden;
+        cursor: none;
+      }
+      #region {
+        position: absolute;
+        overflow: hidden;
+        transform-origin: 0 0;
+        background: #000;
+      }
+      #stage {
+        position: absolute;
+      }
+      #stage > * {
+        position: absolute;
+        left: 0;
+        top: 0;
+        visibility: hidden;
+        transform-origin: 50% 50%;
+      }
+      #note {
+        position: fixed;
+        left: 8px;
+        bottom: 6px;
+        font: 12px system-ui, sans-serif;
+        color: #777;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="region"><div id="stage"></div></div>
+    <div id="note"></div>
+    <script type="module" src="/src/display.ts"></script>
+  </body>
+</html>

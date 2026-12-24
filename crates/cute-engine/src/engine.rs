@@ -98,7 +98,8 @@ pub struct RunStatus {
     pub paused: bool,
     /// Past its pre-wait.
     pub acting: bool,
-    /// Being faded out by a stop (retrigger fade_and_stop, stop all).
+    /// Being faded out by a retrigger's fade_and_stop. (A stop all's fade
+    /// is `Engine::stop_all_ends`.)
     pub stopping: bool,
     /// Seconds of action on the cue's own clock: negative during the pre-wait.
     pub elapsed: f64,
@@ -635,6 +636,14 @@ impl Engine {
             .collect()
     }
 
+    /// When the stop all fading everything out ends (show time), if one is.
+    pub fn stop_all_ends(&self) -> Option<f64> {
+        self.panic
+            .map(|t| &self.timers[t])
+            .filter(|t| !t.cancelled)
+            .map(|t| t.due)
+    }
+
     pub fn is_paused(&self, cue: &str) -> bool {
         self.active_run(cue)
             .is_some_and(|r| self.clocks[self.runs[r].clock].paused_at.is_some())
@@ -1027,6 +1036,7 @@ impl Engine {
             CueKind::Video {
                 playback,
                 hold_last_frame,
+                ..
             } => {
                 self.start_sound(run, &cue, playback);
                 if *hold_last_frame {

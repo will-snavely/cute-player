@@ -6,7 +6,8 @@ show file, press GO.
 **Status: early.** The cue engine runs every behavior in cute's
 [RUNTIME.md](https://github.com/will-snavely/cute/blob/main/RUNTIME.md) and
 passes all of cute's conformance cases. Audio cues play, from the command
-line; video, images and lighting run on time but aren't output yet.
+line and the desktop app; the desktop app shows video and image cues.
+Lighting runs on time but isn't output yet.
 
 ## Goals
 
@@ -24,7 +25,8 @@ line; video, images and lighting run on time but aren't output yet.
 | Path | What |
 |---|---|
 | `crates/cute-engine` | Show loader and cue engine. No audio, no UI: it decides what happens when, and how loud. Also the `Runner`, which hands the engine's events to outputs. |
-| `crates/cute-audio` | Decoding (symphonia), the real-time mixer, device output (cpal), and `AudioOutput`, which plays audio cues. |
+| `crates/cute-audio` | Decoding (symphonia), the real-time mixer, device output (cpal), and `AudioOutput`, which plays audio cues (and videos' sound). Also finding and loading a show's media, and reading video lengths. |
+| `crates/cute-video` | `VideoOutput`, which plays video and image cues by telling a renderer what to show and when. |
 | `crates/cute-player-cli` | The `cute-player` command. |
 | `app/` | The desktop app (Tauri 2): a React page in `app/src`, its native side in `app/src-tauri`. |
 | `conformance/` | cute's conformance cases, copied from cute (`scripts/sync-conformance.sh`). |
@@ -36,8 +38,9 @@ stops. Anything a cue does beyond that (making sound, and later showing
 video, sending lighting or running a script) is done by an **output**: a
 `CueOutput` added to the `Runner`. An output says which cues it plays, gets
 their events (start, action, end, stopped, paused, resumed) as the engine
-makes them, and can end a cue when it has played out. Audio is the first
-output; cues no output plays still run on time, and are listed before the
+makes them, and can end a cue when it has played out. Audio and video are
+the outputs so far (a video cue has both: audio plays its sound, video its
+picture); cues no output plays still run on time, and are listed before the
 show.
 
 ### How sound is played
@@ -58,8 +61,40 @@ Not yet: keeping pitch while changing rate (it shifts), resampling better
 than linear, streaming very long files, sending outputs to more than one
 device at once, choosing buffer size or sample rate.
 
-Planned: MIDI/OSC/timecode triggers, lighting (Art-Net, sACN, USB DMX)
-and video.
+Planned: MIDI/OSC/timecode triggers, lighting (Art-Net, sACN, USB DMX).
+
+### How video is shown
+
+The desktop app shows video and image cues; the command line plays only a
+video's sound.
+
+- Each of the show's `video.displays` gets a window: one whose `name`
+  matches a monitor's (as the system names it, e.g. `\\.\DISPLAY2` on
+  Windows; a part of the name will do) fills that monitor; others open as
+  ordinary windows, as previews. A show with video cues and no displays (or
+  no stages) gets a preview window of a 1920×1080 stage. **Displays** in the
+  top bar reopens closed windows.
+- A display window draws its `region` of its stage. Cues are placed as
+  cute's format says: `layer` (then later on top), `opacity`, `fit`,
+  `position`, `scale`, `rotation`.
+- Pictures are HTML video and image elements in the system's web view, so
+  formats are the system's: MP4 (H.264, AAC) works everywhere; Linux needs
+  GStreamer's plugins.
+- The engine stays in charge of timing: a video cue lasts as long as its
+  picture (read from the MP4/MOV header; the file needn't have sound), and
+  `start`, `end`, `loop` and `play_count` apply to the picture as to the
+  sound. The video's sound plays through the mixer like any audio cue; the
+  picture is muted and follows the show's clock, which runs on the sound
+  device: it's nudged a little faster or slower, or jumps when far off.
+  Expect it within a frame or two of the sound once going; a video takes a
+  moment to start, which the window learns and allows for.
+- A stop all's fade fades pictures out with the sound.
+
+Not yet: fades of `opacity`, `position`, `scale` and `rotation` (they're
+listed before the show), `hold_last_frame` beyond what the engine does
+(the picture rests on its last frame until stopped), containers other than
+MP4/MOV for silent videos, frame-accurate sync, and preloading only what's
+coming (every picture is loaded when the show opens).
 
 ### The desktop app
 
@@ -75,7 +110,7 @@ Open a show (or drop it on the window), and run it:
   the open show to that device, keeping each list's standby cue; it's locked
   while cues run. The choice is remembered; if that device isn't connected
   when a show opens, the default plays instead and the app says so.
-- **Media folder:** if a show's sounds aren't beside it, the app asks for
+- **Media folder:** if a show's media files aren't beside it, the app asks for
   the folder that holds them (or use **Media folder…** in the top bar). The
   folder stands for the show's `media_dir`, as in cute's editor: a cue's
   `media/door.wav` is found as `door.wav` in it, then as `media/door.wav`,

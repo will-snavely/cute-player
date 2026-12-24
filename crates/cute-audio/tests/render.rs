@@ -27,6 +27,65 @@ fn run(dir: &Path, yaml: &str, script: &[(f64, Action)], length: f64) -> Vec<f32
         .samples
 }
 
+/// A video file with no sound: an MP4 that's only a movie header saying 2.5 s.
+fn silent_mp4(dir: &Path) {
+    let boxed = |kind: &[u8; 4], body: &[u8]| {
+        let mut out = ((body.len() + 8) as u32).to_be_bytes().to_vec();
+        out.extend_from_slice(kind);
+        out.extend_from_slice(body);
+        out
+    };
+    let mut mvhd = vec![0u8; 12];
+    mvhd.extend_from_slice(&600u32.to_be_bytes());
+    mvhd.extend_from_slice(&1500u32.to_be_bytes());
+    mvhd.extend_from_slice(&[0u8; 80]);
+    let file = [
+        boxed(b"ftyp", b"isom\0\0\0\0isom"),
+        boxed(b"moov", &boxed(b"mvhd", &mvhd)),
+    ]
+    .concat();
+    std::fs::write(dir.join("silent.mp4"), file).unwrap();
+}
+
+#[test]
+fn a_video_is_timed_by_its_picture_and_may_have_no_sound() {
+    let dir = media("video", &[("tone.wav", &[0.5])]);
+    silent_mp4(&dir);
+    let show = load_str(
+        "cute: 1
+cue_lists: [{id: main, cues: [
+  {type: video, id: v, file: silent.mp4, continue: auto_follow},
+  {type: video, id: w, file: tone.wav, start: 0.5}]}]",
+    )
+    .unwrap();
+    let loaded = load_media(&show, &MediaFiles::new(&show, &dir.join("show.yaml"))).unwrap();
+    assert_eq!(loaded.lengths["v"], 2.5);
+    assert!(!loaded.clips.contains_key("v"));
+    assert!(
+        loaded.clips.contains_key("w"),
+        "a file's sound plays with its picture"
+    );
+    assert_eq!(loaded.pictures["v"], dir.join("silent.mp4"));
+    let rendered = render(
+        show,
+        loaded,
+        &[(0.0, Action::Go("main".into()))],
+        RATE,
+        2,
+        None,
+    )
+    .unwrap();
+    let ends: Vec<(f64, &str)> = rendered
+        .events
+        .iter()
+        .filter(|e| e.kind == cute_engine::EventKind::End)
+        .map(|e| (e.at, e.cue.as_deref().unwrap_or("")))
+        .collect();
+    assert_eq!(ends, [(2.5, "v"), (3.0, "w")]);
+    // w's sound: from 0.5 s into the tone, after v.
+    assert!((at(&rendered.samples, 2600, 0) - 0.5).abs() < 1e-4);
+}
+
 fn at(samples: &[f32], frame: usize, channel: usize) -> f32 {
     samples[frame * 2 + channel]
 }
@@ -150,8 +209,8 @@ fn a_chosen_media_folder_stands_for_media_dir() {
     let beside = MediaFiles::new(&show, Path::new("/nonexistent/show.yaml"));
     assert!(load_media(&show, &beside).is_err());
     let files = beside.with_folder(Some(elsewhere.clone()));
-    let clips = load_media(&show, &files).unwrap();
-    assert_eq!(clips["a"].length(), 1.0);
+    let loaded = load_media(&show, &files).unwrap();
+    assert_eq!(loaded.clips["a"].length(), 1.0);
     assert_eq!(
         files.resolve("media/beep.wav").unwrap(),
         elsewhere.join("beep.wav")

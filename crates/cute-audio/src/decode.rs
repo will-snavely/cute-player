@@ -31,6 +31,11 @@ impl Clip {
 
 /// Decode a whole file: WAV, AIFF, FLAC, MP3, AAC/M4A, Ogg Vorbis, CAF, MKV audio.
 pub fn decode_file(path: &Path) -> Result<Clip, String> {
+    decode_sound(path)?.ok_or_else(|| format!("{} has no sound", path.display()))
+}
+
+/// Decode a file's sound, if it has any (a video may not).
+pub fn decode_sound(path: &Path) -> Result<Option<Clip>, String> {
     let shown = path.display();
     let file = File::open(path).map_err(|e| format!("can't open {shown}: {e}"))?;
     let stream = MediaSourceStream::new(Box::new(file), Default::default());
@@ -47,11 +52,13 @@ pub fn decode_file(path: &Path) -> Result<Clip, String> {
         )
         .map_err(|e| format!("can't read {shown}: {e}"))?;
     let mut format = probed.format;
-    let track = format
+    let Some(track) = format
         .tracks()
         .iter()
         .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
-        .ok_or_else(|| format!("{shown} has no sound"))?;
+    else {
+        return Ok(None);
+    };
     let track_id = track.id;
     let mut rate = track.codec_params.sample_rate.unwrap_or(0);
     let mut channels = track.codec_params.channels.map_or(0, |c| c.count() as u32);
@@ -86,11 +93,11 @@ pub fn decode_file(path: &Path) -> Result<Clip, String> {
     if rate == 0 || channels == 0 {
         return Err(format!("{shown}: unknown sample rate or channels"));
     }
-    Ok(Clip {
+    Ok(Some(Clip {
         rate,
         channels,
         samples,
-    })
+    }))
 }
 
 /// Write interleaved f32 samples as a 32-bit float WAV file.

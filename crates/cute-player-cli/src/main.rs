@@ -98,9 +98,14 @@ fn check(path: &Path, options: &[&str]) -> ExitCode {
     let mut unsupported = Vec::new();
     for cue in &cues {
         match &cue.kind {
-            CueKind::Video { .. } | CueKind::Image { .. } => {
-                unsupported.push(format!("{}: video and images", cue.label()))
-            }
+            CueKind::Video { .. } | CueKind::Image { .. } => unsupported.push(format!(
+                "{}: pictures here (the desktop app shows them; a video's sound plays)",
+                cue.label()
+            )),
+            CueKind::Fade(f) if f.fades_picture() => unsupported.push(format!(
+                "{}: picture fades (opacity, position, scale, rotation)",
+                cue.label()
+            )),
             CueKind::Light { .. } => unsupported.push(format!("{}: lighting", cue.label())),
             _ => {}
         }

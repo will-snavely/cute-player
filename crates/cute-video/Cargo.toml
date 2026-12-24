@@ -1,0 +1,18 @@
+[package]
+name = "cute-video"
+description = "Video for cute-player: what each display shows, and when, as messages for a renderer"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+cute-engine.workspace = true
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1"
+
+[lints]
+workspace = true

@@ -320,6 +320,19 @@ export default function App() {
             )}
           </div>
         )}
+        {show && show.displays > 0 && (
+          <button
+            onClick={() => {
+              void player
+                .showDisplays()
+                .then((warnings) => warnings.forEach(notify))
+                .catch((e) => notify(errorText(e)));
+            }}
+            title="Open the video display windows again (if any were closed)"
+          >
+            Displays ({show.displays})
+          </button>
+        )}
         <div className="spacer" />
         <label className="deviceinfo" title={anythingRunning ? "Stop the show first to change device" : "Output device"}>
           <span className="muted">Output</span>

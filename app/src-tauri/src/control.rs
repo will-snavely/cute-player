@@ -3,18 +3,22 @@
 //! The engine and the device stream can't move between threads, so everything
 //! about a running show lives here. The window talks to it over a channel, and
 //! hears back through events: `cue-event` for each thing that happens, `status`
-//! about 30 times a second, `player-error` for problems.
+//! about 30 times a second, `player-error` for problems. Display windows hear
+//! `video` (see video.rs).
 
+use crate::video::{self, Shared};
 use cute_audio::mixer::mixer;
 use cute_audio::output::{self, Output};
-use cute_audio::{AudioOutput, Clip, MediaFiles, Routing, engine_for, load_media, show_time};
+use cute_audio::{
+    AudioOutput, LoadedMedia, MediaFiles, Routing, engine_for, load_media, show_time,
+};
 use cute_engine::Runner;
 use cute_engine::show::{ContinueMode, Cue, CueKind, Show};
 use cute_engine::{Event, EventKind};
+use cute_video::VideoOutput;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
@@ -50,12 +54,12 @@ pub enum Command {
     },
 }
 
-/// A show read and its sounds decoded, off the control thread (decoding takes a while).
+/// A show read and its media loaded, off the control thread (decoding takes a while).
 /// Cloning shares the decoded sounds.
 #[derive(Clone)]
 pub struct Loaded {
     show: Show,
-    clips: HashMap<String, Arc<Clip>>,
+    media: LoadedMedia,
     path: PathBuf,
     media_folder: Option<PathBuf>,
 }
@@ -64,7 +68,7 @@ pub struct Loaded {
 #[derive(Serialize, Clone, Debug)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum OpenError {
-    /// Some sounds weren't found: a media folder may help.
+    /// Some media files weren't found: a media folder may help.
     MissingMedia {
         message: String,
         /// "cue 3 \"Door\": media/door.wav", one per file.
@@ -83,7 +87,7 @@ impl From<String> for OpenError {
     }
 }
 
-/// Read a show and decode its sounds, looking in `media_folder` first.
+/// Read a show and load its media, looking in `media_folder` first.
 pub fn load(path: &Path, media_folder: Option<PathBuf>) -> Result<Loaded, OpenError> {
     let show = cute_engine::load_file(path).map_err(|e| e.to_string())?;
     if show.cue_lists.is_empty() {
@@ -97,8 +101,8 @@ pub fn load(path: &Path, media_folder: Option<PathBuf>) -> Result<Loaded, OpenEr
     let files = MediaFiles::new(&show, path).with_folder(media_folder.clone());
     let mut missing = Vec::new();
     for cue in show.walk() {
-        if let Some(p) = cue.playback() {
-            let file = show.media_path(&p.media);
+        if let Some(m) = cue.media() {
+            let file = show.media_path(m);
             if files.resolve(&file).is_err() {
                 missing.push(format!("{}: {file}", cue.label()));
             }
@@ -107,12 +111,12 @@ pub fn load(path: &Path, media_folder: Option<PathBuf>) -> Result<Loaded, OpenEr
     if !missing.is_empty() {
         let message = match &media_folder {
             Some(f) => format!(
-                "{} sound file(s) aren't in {} or beside the show.",
+                "{} media file(s) aren't in {} or beside the show.",
                 missing.len(),
                 f.display()
             ),
             None => format!(
-                "{} sound file(s) aren't beside the show. Choose the folder that holds them.",
+                "{} media file(s) aren't beside the show. Choose the folder that holds them.",
                 missing.len()
             ),
         };
@@ -122,10 +126,10 @@ pub fn load(path: &Path, media_folder: Option<PathBuf>) -> Result<Loaded, OpenEr
             folder: media_folder.map(|f| f.display().to_string()),
         });
     }
-    let clips = load_media(&show, &files).map_err(|errors| errors.join("\n"))?;
+    let media = load_media(&show, &files).map_err(|errors| errors.join("\n"))?;
     Ok(Loaded {
         show,
-        clips,
+        media,
         path: path.to_path_buf(),
         media_folder,
     })
@@ -140,6 +144,8 @@ pub struct ShowView {
     pub device: String,
     pub rate: u32,
     pub channels: usize,
+    /// How many video displays the show has (0: no pictures).
+    pub displays: usize,
     pub lists: Vec<ListView>,
     pub warnings: Vec<String>,
 }
@@ -204,27 +210,27 @@ struct Live {
     source: Loaded,
 }
 
-pub fn spawn(app: AppHandle) -> Sender<Command> {
+pub fn spawn(app: AppHandle, shared: Shared) -> Sender<Command> {
     let (tx, rx) = mpsc::channel();
     std::thread::Builder::new()
         .name("cute-control".into())
-        .spawn(move || run(app, rx))
+        .spawn(move || run(app, shared, rx))
         .expect("starting the control thread");
     tx
 }
 
-fn run(app: AppHandle, rx: Receiver<Command>) {
+fn run(app: AppHandle, shared: Shared, rx: Receiver<Command>) {
     let mut live: Option<Live> = None;
     let mut last_status = Instant::now();
     loop {
         match rx.recv_timeout(TICK) {
-            Ok(command) => handle(&app, &mut live, command),
+            Ok(command) => handle(&app, &shared, &mut live, command),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
         // Commands that came in together are handled before the next tick.
         while let Ok(command) = rx.try_recv() {
-            handle(&app, &mut live, command);
+            handle(&app, &shared, &mut live, command);
         }
         let Some(show) = live.as_mut() else { continue };
         let now = show_time(show.output.frame(), show.output.rate, LOOKAHEAD);
@@ -245,7 +251,7 @@ fn run(app: AppHandle, rx: Receiver<Command>) {
     }
 }
 
-fn handle(app: &AppHandle, live: &mut Option<Live>, command: Command) {
+fn handle(app: &AppHandle, shared: &Shared, live: &mut Option<Live>, command: Command) {
     let result = match command {
         Command::Open {
             loaded,
@@ -254,20 +260,26 @@ fn handle(app: &AppHandle, live: &mut Option<Live>, command: Command) {
         } => {
             // Let the old show's device go first: some systems allow one stream.
             *live = None;
-            let opened = open(*loaded, device.as_deref());
+            let opened = open(app, shared, *loaded, device.as_deref());
             let view = opened.map(|(new, view)| {
                 *live = Some(new);
                 view
             });
+            if view.is_err() {
+                shared.reset();
+                video::close_windows(app);
+            }
             let _ = reply.send(view);
             return;
         }
         Command::Close => {
             *live = None;
+            shared.reset();
+            video::close_windows(app);
             return;
         }
         Command::SetDevice { device, reply } => {
-            let _ = reply.send(set_device(live, device.as_deref()));
+            let _ = reply.send(set_device(app, shared, live, device.as_deref()));
             return;
         }
         _ if live.is_none() => Err("no show is open".to_string()),
@@ -301,7 +313,12 @@ fn handle(app: &AppHandle, live: &mut Option<Live>, command: Command) {
 }
 
 /// Reopen the show on another device, keeping where each list's playhead is.
-fn set_device(live: &mut Option<Live>, device: Option<&str>) -> Result<ShowView, String> {
+fn set_device(
+    app: &AppHandle,
+    shared: &Shared,
+    live: &mut Option<Live>,
+    device: Option<&str>,
+) -> Result<ShowView, String> {
     let current = live.as_ref().ok_or("no show is open")?;
     if !current.runner.engine.active().is_empty() {
         return Err("stop the show before changing the output device".to_string());
@@ -310,7 +327,7 @@ fn set_device(live: &mut Option<Live>, device: Option<&str>) -> Result<ShowView,
     let playheads = current.runner.engine.playheads.clone();
     // Let the old device go first: some systems allow one stream.
     *live = None;
-    let (mut new, view) = open(source, device)?;
+    let (mut new, view) = open(app, shared, source, device)?;
     for (list, cue) in playheads {
         let _ = new.runner.engine.set_playhead(&list, cue.as_deref());
     }
@@ -346,11 +363,16 @@ type MixerQueues = (
     rtrb::Consumer<cute_audio::mixer::Garbage>,
 );
 
-fn open(loaded: Loaded, device: Option<&str>) -> Result<(Live, ShowView), String> {
+fn open(
+    app: &AppHandle,
+    shared: &Shared,
+    loaded: Loaded,
+    device: Option<&str>,
+) -> Result<(Live, ShowView), String> {
     let source = loaded.clone();
     let Loaded {
         show,
-        clips,
+        media,
         path,
         media_folder,
     } = loaded;
@@ -364,6 +386,8 @@ fn open(loaded: Loaded, device: Option<&str>) -> Result<(Live, ShowView), String
     let (routing, route_warnings) = Routing::for_show(&show, channels);
     let mut warnings: Vec<String> = device_warning.into_iter().collect();
     warnings.extend(route_warnings);
+    warnings.extend(media.warnings.iter().cloned());
+    warnings.extend(cute_video::warnings(&show));
     let mut view = ShowView {
         title: show.title.clone(),
         path: path.display().to_string(),
@@ -371,21 +395,68 @@ fn open(loaded: Loaded, device: Option<&str>) -> Result<(Live, ShowView), String
         device: output.name.clone(),
         rate,
         channels,
+        displays: 0,
         lists: show
             .cue_lists
             .iter()
             .map(|l| ListView {
                 id: l.id.clone(),
                 name: l.name.clone(),
-                cues: rows(&l.cues, 0, &clips),
+                cues: rows(&l.cues, 0, &media),
             })
             .collect(),
         warnings,
     };
-    let engine = engine_for(show, &clips).map_err(|e| e.to_string())?;
-    let runner = Runner::new(engine).with(Box::new(AudioOutput::new(
-        clips, routing, rate, commands, garbage,
+    // Pictures: the display windows draw them; the pages load the files.
+    let pictures = if media.pictures.is_empty() {
+        shared.reset();
+        None
+    } else {
+        video::allow_files(app, media.pictures.values());
+        let sources: HashMap<String, String> = media
+            .pictures
+            .iter()
+            .map(|(cue, file)| (cue.clone(), file.display().to_string()))
+            .collect();
+        let lengths: HashMap<String, f64> = show
+            .walk()
+            .into_iter()
+            .filter_map(|cue| {
+                let length = media
+                    .lengths
+                    .get(&cue.id)
+                    .copied()
+                    .or_else(|| media.clips.get(&cue.id).map(|c| c.length()))?;
+                Some((cue.id.clone(), length))
+            })
+            .collect();
+        let output = VideoOutput::new(
+            &show,
+            &sources,
+            &lengths,
+            LOOKAHEAD,
+            video::sink(app.clone(), shared.clone()),
+        );
+        Some(output)
+    };
+    let engine = engine_for(show, &media).map_err(|e| e.to_string())?;
+    let mut runner = Runner::new(engine).with(Box::new(AudioOutput::new(
+        media.clips.clone(),
+        routing,
+        rate,
+        commands,
+        garbage,
     )));
+    if let Some(output) = pictures {
+        let setup = output.setup().clone();
+        if let cute_video::Message::Setup { displays, .. } = &setup {
+            view.displays = displays.len();
+        }
+        runner.add(Box::new(output));
+        view.warnings.extend(video::open_windows(app, Some(&setup)));
+    } else {
+        video::close_windows(app);
+    }
     view.warnings.extend(runner.unplayed());
     Ok((
         Live {
@@ -398,7 +469,7 @@ fn open(loaded: Loaded, device: Option<&str>) -> Result<(Live, ShowView), String
     ))
 }
 
-fn rows(cues: &[Cue], depth: usize, clips: &HashMap<String, Arc<Clip>>) -> Vec<CueView> {
+fn rows(cues: &[Cue], depth: usize, media: &LoadedMedia) -> Vec<CueView> {
     let mut out = Vec::new();
     for cue in cues {
         let (duration, target) = match &cue.kind {
@@ -410,13 +481,18 @@ fn rows(cues: &[Cue], depth: usize, clips: &HashMap<String, Arc<Clip>>) -> Vec<C
             }
             CueKind::Audio(_) | CueKind::Video { .. } => {
                 let p = cue.playback().expect("a playback cue");
-                let length = clips.get(&cue.id).map(|c| c.length());
+                let length = media
+                    .lengths
+                    .get(&cue.id)
+                    .copied()
+                    .or_else(|| media.clips.get(&cue.id).map(|c| c.length()));
                 let duration = length.filter(|_| !p.looped).map(|len| {
                     let pass = (p.end.unwrap_or(len).min(len) - p.start).max(0.0);
                     pass * f64::from(p.play_count.max(1)) / p.rate
                 });
                 (duration, None)
             }
+            CueKind::Image { duration, .. } => (*duration, None),
             _ => (None, None),
         };
         out.push(CueView {
@@ -436,7 +512,7 @@ fn rows(cues: &[Cue], depth: usize, clips: &HashMap<String, Arc<Clip>>) -> Vec<C
             duration,
             target,
         });
-        out.extend(rows(cue.children(), depth + 1, clips));
+        out.extend(rows(cue.children(), depth + 1, media));
     }
     out
 }

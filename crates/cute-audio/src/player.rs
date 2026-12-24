@@ -6,12 +6,14 @@
 //!
 //! Also here: routing, decoding a show's sounds, and an engine that knows their lengths.
 
-use crate::decode::{Clip, decode_file};
+use crate::decode::{Clip, decode_sound};
 use crate::media::MediaFiles;
 use crate::mixer::{Command, Gains, Garbage, VoiceId};
+use crate::probe::container_length;
 use cute_engine::show::{Cue, CueKind, Show};
 use cute_engine::{CueOutput, Cx, Engine, EngineError, Event, EventKind, MediaInfo, Values};
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 pub const LOOKAHEAD: f64 = 0.02;
@@ -112,55 +114,119 @@ impl Routing {
     }
 }
 
-/// Decode every sound the show plays, by cue id. Errors name the cue and file.
-pub fn load_media(
-    show: &Show,
-    files: &MediaFiles,
-) -> Result<HashMap<String, Arc<Clip>>, Vec<String>> {
-    let mut by_path: HashMap<String, Arc<Clip>> = HashMap::new();
-    let mut clips = HashMap::new();
+/// A show's media, ready to play: its sounds decoded, its videos measured,
+/// its pictures found. All by cue id.
+#[derive(Debug, Clone, Default)]
+pub struct LoadedMedia {
+    /// Audio cues' sounds, and video cues' when they have one.
+    pub clips: HashMap<String, Arc<Clip>>,
+    /// Video cues' lengths in seconds, from the file (the picture's length).
+    pub lengths: HashMap<String, f64>,
+    /// Video and image cues' files.
+    pub pictures: HashMap<String, PathBuf>,
+    /// Problems that don't stop the show (a video's sound that can't be decoded).
+    pub warnings: Vec<String>,
+}
+
+impl LoadedMedia {
+    /// Just sounds (tests, and shows without video).
+    pub fn sounds(clips: HashMap<String, Arc<Clip>>) -> LoadedMedia {
+        LoadedMedia {
+            clips,
+            ..LoadedMedia::default()
+        }
+    }
+}
+
+/// Decode every sound the show plays, and measure its videos. Errors name the cue and file.
+pub fn load_media(show: &Show, files: &MediaFiles) -> Result<LoadedMedia, Vec<String>> {
+    let mut decoded: HashMap<PathBuf, Option<Arc<Clip>>> = HashMap::new();
+    let mut media = LoadedMedia::default();
     let mut errors = Vec::new();
     for cue in show.walk() {
-        let Some(playback) = cue.playback() else {
-            continue;
+        let Some(m) = cue.media() else { continue };
+        let path = show.media_path(m);
+        let file = match files.resolve(&path) {
+            Ok(file) => file,
+            Err(e) => {
+                errors.push(format!("{}: {e}", cue.label()));
+                continue;
+            }
         };
-        let path = show.media_path(&playback.media);
-        let clip = match by_path.get(&path) {
+        let is_video = matches!(cue.kind, CueKind::Video { .. });
+        if cue.visual().is_some() {
+            media.pictures.insert(cue.id.clone(), file.clone());
+        }
+        if cue.playback().is_none() {
+            continue; // an image: nothing to decode
+        }
+        let clip = match decoded.get(&file) {
             Some(clip) => clip.clone(),
-            None => match files.resolve(&path).and_then(|file| decode_file(&file)) {
-                Ok(clip) => {
-                    let clip = Arc::new(clip);
-                    by_path.insert(path.clone(), clip.clone());
-                    clip
-                }
-                Err(e) => {
-                    errors.push(format!("{}: {e}", cue.label()));
-                    continue;
-                }
-            },
+            None => {
+                let clip = match decode_sound(&file) {
+                    Ok(clip) => clip.map(Arc::new),
+                    Err(e) if is_video => {
+                        media
+                            .warnings
+                            .push(format!("{}: its sound won't play ({e})", cue.label()));
+                        None
+                    }
+                    Err(e) => {
+                        errors.push(format!("{}: {e}", cue.label()));
+                        continue;
+                    }
+                };
+                decoded.insert(file.clone(), clip.clone());
+                clip
+            }
         };
-        clips.insert(cue.id.clone(), clip);
+        if is_video {
+            match container_length(&file) {
+                Ok(Some(length)) => {
+                    media.lengths.insert(cue.id.clone(), length);
+                }
+                Ok(None) if clip.is_some() => {} // the sound's length stands in
+                Ok(None) => errors.push(format!(
+                    "{}: can't tell how long {} is; use an MP4 or MOV file",
+                    cue.label(),
+                    file.display()
+                )),
+                Err(e) => errors.push(format!("{}: {e}", cue.label())),
+            }
+        } else if clip.is_none() {
+            errors.push(format!("{}: {} has no sound", cue.label(), file.display()));
+            continue;
+        }
+        if let Some(clip) = clip {
+            media.clips.insert(cue.id.clone(), clip);
+        }
     }
     if errors.is_empty() {
-        Ok(clips)
+        Ok(media)
     } else {
         Err(errors)
     }
 }
 
-/// An engine for a show whose sounds are decoded: lengths and channels come from the clips.
-pub fn engine_for(show: Show, clips: &HashMap<String, Arc<Clip>>) -> Result<Engine, EngineError> {
+/// An engine for a show whose media is loaded: lengths and channels come
+/// from the clips, and videos' lengths from their files.
+pub fn engine_for(show: Show, media: &LoadedMedia) -> Result<Engine, EngineError> {
     let by_path: HashMap<String, MediaInfo> = show
         .walk()
         .into_iter()
         .filter_map(|cue| {
-            let clip = clips.get(&cue.id)?;
             let path = show.media_path(&cue.playback()?.media);
+            let clip = media.clips.get(&cue.id);
+            let length = media
+                .lengths
+                .get(&cue.id)
+                .copied()
+                .or_else(|| clip.map(|c| c.length()))?;
             Some((
                 path,
                 MediaInfo {
-                    length: clip.length(),
-                    channels: clip.channels,
+                    length,
+                    channels: clip.map_or(0, |c| c.channels),
                 },
             ))
         })

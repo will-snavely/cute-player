@@ -38,7 +38,111 @@ pub struct Show {
     pub title: String,
     pub media_dir: String,
     pub audio: AudioSetup,
+    pub video: VideoSetup,
     pub cue_lists: Vec<CueList>,
+}
+
+/// Stages (logical canvases cues are placed on) and the displays that show them.
+#[derive(Debug, Clone, Default)]
+pub struct VideoSetup {
+    pub stages: Vec<Stage>,
+    pub displays: Vec<Display>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stage {
+    pub id: String,
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Display {
+    pub id: String,
+    /// The output's name as the computer shows it.
+    pub name: String,
+    pub stage: String,
+    /// The part of the stage it shows; the whole stage if None.
+    pub region: Option<Region>,
+}
+
+/// A rectangle of a stage, in pixels from its top-left corner.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Region {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// How a cue's media is sized to its stage, before `scale` applies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fit {
+    /// As large as fits, keeping its shape.
+    Fit,
+    /// Covers the stage, keeping its shape (may crop).
+    Fill,
+    /// Covers the stage exactly (may distort).
+    Stretch,
+    /// One media pixel per stage pixel.
+    None,
+}
+
+impl Fit {
+    pub fn name(self) -> &'static str {
+        match self {
+            Fit::Fit => "fit",
+            Fit::Fill => "fill",
+            Fit::Stretch => "stretch",
+            Fit::None => "none",
+        }
+    }
+}
+
+/// Where and how a video or image cue shows (screen conventions: pixels, y down).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Visual {
+    /// The stage it plays on; the first stage if None.
+    pub stage: Option<String>,
+    /// Stacking order, 0-1000, higher on top; the player's choice if None.
+    pub layer: Option<u32>,
+    /// 0-100.
+    pub opacity: f64,
+    pub fit: Fit,
+    /// Offset of its center from the stage's center.
+    pub position: (f64, f64),
+    pub scale: (f64, f64),
+    /// Degrees clockwise.
+    pub rotation: f64,
+}
+
+impl Default for Visual {
+    fn default() -> Visual {
+        Visual {
+            stage: None,
+            layer: None,
+            opacity: 100.0,
+            fit: Fit::Fit,
+            position: (0.0, 0.0),
+            scale: (1.0, 1.0),
+            rotation: 0.0,
+        }
+    }
+}
+
+impl VideoSetup {
+    pub fn stage(&self, id: &str) -> Option<&Stage> {
+        self.stages.iter().find(|s| s.id == id)
+    }
+
+    /// The stage a cue plays on: the one it names, else the first.
+    pub fn stage_for(&self, visual: &Visual) -> Option<&Stage> {
+        match &visual.stage {
+            Some(id) => self.stage(id),
+            None => self.stages.first(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -141,10 +245,12 @@ pub enum CueKind {
     Audio(Playback),
     Video {
         playback: Playback,
+        visual: Visual,
         hold_last_frame: bool,
     },
     Image {
         media: Media,
+        visual: Visual,
         duration: Option<f64>,
     },
     Light {
@@ -178,7 +284,22 @@ pub struct Fade {
     pub level: Option<f64>,
     pub outputs: Vec<(String, Send)>,
     pub rate: Option<f64>,
+    /// Picture targets: opacity (0-100), position, scale, rotation.
+    pub opacity: Option<f64>,
+    pub position: Option<(f64, f64)>,
+    pub scale: Option<(f64, f64)>,
+    pub rotation: Option<f64>,
     pub stop_target_when_done: bool,
+}
+
+impl Fade {
+    /// Whether it moves a picture (opacity, position, scale or rotation).
+    pub fn fades_picture(&self) -> bool {
+        self.opacity.is_some()
+            || self.position.is_some()
+            || self.scale.is_some()
+            || self.rotation.is_some()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -244,6 +365,14 @@ impl Cue {
         match &self.kind {
             CueKind::Audio(p) | CueKind::Video { playback: p, .. } => Some(&p.media),
             CueKind::Image { media, .. } => Some(media),
+            _ => None,
+        }
+    }
+
+    /// Where a video or image cue shows.
+    pub fn visual(&self) -> Option<&Visual> {
+        match &self.kind {
+            CueKind::Video { visual, .. } | CueKind::Image { visual, .. } => Some(visual),
             _ => None,
         }
     }
@@ -633,10 +762,14 @@ impl Show {
             title: top.text_or("title", "")?,
             media_dir: top.text_or("media_dir", DEFAULT_MEDIA_DIR)?,
             audio: AudioSetup::default(),
+            video: VideoSetup::default(),
             cue_lists: Vec::new(),
         };
         if let Some(audio) = top.get("audio") {
             show.audio = load_audio(&Obj::new(audio, "audio")?)?;
+        }
+        if let Some(video) = top.get("video") {
+            show.video = load_video(&Obj::new(video, "video")?)?;
         }
         for (i, item) in top.list("cue_lists")?.iter().enumerate() {
             let obj = Obj::new(item, format!("cue list {}", i + 1))?;
@@ -709,6 +842,38 @@ impl Show {
                         ));
                     }
                 }
+            }
+            if let Some(stage) = cue.visual().and_then(|v| v.stage.as_ref())
+                && self.video.stage(stage).is_none()
+            {
+                problems.push(format!("{} plays on unknown stage {stage:?}", cue.label()));
+            }
+        }
+        let mut seen = HashSet::new();
+        for stage in &self.video.stages {
+            if !seen.insert(stage.id.as_str()) {
+                problems.push(format!("duplicate stage id {:?}", stage.id));
+            }
+        }
+        let mut seen = HashSet::new();
+        for display in &self.video.displays {
+            if !seen.insert(display.id.as_str()) {
+                problems.push(format!("duplicate display id {:?}", display.id));
+            }
+            let Some(stage) = self.video.stage(&display.stage) else {
+                problems.push(format!(
+                    "display {:?} shows unknown stage {:?}",
+                    display.id, display.stage
+                ));
+                continue;
+            };
+            if let Some(r) = display.region
+                && (r.x + r.width > stage.width || r.y + r.height > stage.height)
+            {
+                problems.push(format!(
+                    "display {:?}: region goes outside stage {:?} ({}x{})",
+                    display.id, stage.id, stage.width, stage.height
+                ));
             }
         }
         if problems.is_empty() {
@@ -784,6 +949,150 @@ fn load_audio(obj: &Obj) -> Result<AudioSetup> {
     Ok(setup)
 }
 
+fn load_video(obj: &Obj) -> Result<VideoSetup> {
+    let mut setup = VideoSetup::default();
+    for (i, item) in obj.list("stages")?.iter().enumerate() {
+        let s = Obj::new(item, format!("stage {}", i + 1))?;
+        setup.stages.push(Stage {
+            id: s.required("id")?,
+            name: s.text_or("name", "")?,
+            width: s
+                .pixels("width", 1)?
+                .map_or_else(|| s.err("width", "is required"), Ok)?,
+            height: s
+                .pixels("height", 1)?
+                .map_or_else(|| s.err("height", "is required"), Ok)?,
+        });
+    }
+    for (i, item) in obj.list("displays")?.iter().enumerate() {
+        let d = Obj::new(item, format!("display {}", i + 1))?;
+        let region = match d.get("region") {
+            None => None,
+            Some(v) => {
+                let r = Obj::new(v, format!("{}: region", d.at))?;
+                let need = |key: &str| {
+                    r.pixels(key, 1)?
+                        .map_or_else(|| r.err(key, "is required"), Ok)
+                };
+                Some(Region {
+                    x: r.pixels("x", 0)?.unwrap_or(0),
+                    y: r.pixels("y", 0)?.unwrap_or(0),
+                    width: need("width")?,
+                    height: need("height")?,
+                })
+            }
+        };
+        setup.displays.push(Display {
+            id: d.required("id")?,
+            name: d.text_or("name", "")?,
+            stage: d.required("stage")?,
+            region,
+        });
+    }
+    Ok(setup)
+}
+
+/// A percentage, 0-100: 50 or "50%".
+fn parse_percent(value: &Value) -> std::result::Result<f64, String> {
+    let v = match value {
+        Value::Number(n) => n.as_f64().ok_or("not a number")?,
+        Value::String(s) => s
+            .trim()
+            .strip_suffix('%')
+            .unwrap_or(s.trim())
+            .trim()
+            .parse::<f64>()
+            .map_err(|_| format!("cannot read {s:?} as a percentage; use 0-100 or \"50%\""))?,
+        _ => return Err("expected a percentage, 0-100".into()),
+    };
+    if !(0.0..=100.0).contains(&v) {
+        return Err(format!("{v} is outside 0-100"));
+    }
+    Ok(v)
+}
+
+impl Obj<'_> {
+    /// A whole number of pixels, at least `min`.
+    fn pixels(&self, key: &str, min: u64) -> Result<Option<u32>> {
+        match self.get(key) {
+            None => Ok(None),
+            Some(Value::Number(n)) => match n.as_u64() {
+                Some(v) if v >= min && v <= u32::MAX as u64 => Ok(Some(v as u32)),
+                _ => self.err(
+                    key,
+                    format!("expected a whole number of pixels, {min} or more"),
+                ),
+            },
+            Some(_) => self.err(key, "expected a whole number of pixels"),
+        }
+    }
+
+    fn percent(&self, key: &str) -> Result<Option<f64>> {
+        self.get(key)
+            .map(parse_percent)
+            .transpose()
+            .or_else(|e| self.err(key, e))
+    }
+
+    /// {x, y} in pixels.
+    fn point(&self, key: &str) -> Result<Option<(f64, f64)>> {
+        let Some(v) = self.get(key) else {
+            return Ok(None);
+        };
+        let p = Obj::new(v, format!("{}: {key}", self.at))?;
+        Ok(Some((
+            p.number("x")?.unwrap_or(0.0),
+            p.number("y")?.unwrap_or(0.0),
+        )))
+    }
+
+    /// One number for both directions, or {x, y}; each more than 0.
+    fn scale(&self, key: &str) -> Result<Option<(f64, f64)>> {
+        let scale = match self.get(key) {
+            None => return Ok(None),
+            Some(Value::Number(n)) => {
+                let v = n.as_f64().unwrap_or(0.0);
+                (v, v)
+            }
+            Some(v @ Value::Mapping(_)) => {
+                let s = Obj::new(v, format!("{}: {key}", self.at))?;
+                (s.number("x")?.unwrap_or(1.0), s.number("y")?.unwrap_or(1.0))
+            }
+            Some(_) => return self.err(key, "expected a number or {x, y}"),
+        };
+        if scale.0 <= 0.0 || scale.1 <= 0.0 {
+            return self.err(key, "must be more than 0");
+        }
+        Ok(Some(scale))
+    }
+}
+
+fn visual(obj: &Obj) -> Result<Visual> {
+    let layer = match obj.number("layer")? {
+        None => None,
+        Some(l) if l.fract() == 0.0 && (0.0..=1000.0).contains(&l) => Some(l as u32),
+        Some(_) => return obj.err("layer", "expected a whole number, 0-1000"),
+    };
+    Ok(Visual {
+        stage: obj.text("stage")?,
+        layer,
+        opacity: obj.percent("opacity")?.unwrap_or(100.0),
+        fit: obj.choice(
+            "fit",
+            &[
+                ("fit", Fit::Fit),
+                ("fill", Fit::Fill),
+                ("stretch", Fit::Stretch),
+                ("none", Fit::None),
+            ],
+            Fit::Fit,
+        )?,
+        position: obj.point("position")?.unwrap_or((0.0, 0.0)),
+        scale: obj.scale("scale")?.unwrap_or((1.0, 1.0)),
+        rotation: obj.number("rotation")?.unwrap_or(0.0),
+    })
+}
+
 impl Loader {
     fn new_id(&mut self, kind: &str) -> String {
         self.generated += 1;
@@ -856,6 +1165,10 @@ impl Loader {
                     Some(r) if r <= 0.0 => return obj.err("rate", "must be more than 0"),
                     r => r,
                 },
+                opacity: obj.percent("opacity")?,
+                position: obj.point("position")?,
+                scale: obj.scale("scale")?,
+                rotation: obj.number("rotation")?,
                 stop_target_when_done: obj.flag("stop_target_when_done", false)?,
             }),
             "group" => {
@@ -879,10 +1192,12 @@ impl Loader {
             "audio" => CueKind::Audio(playback(&obj)?),
             "video" => CueKind::Video {
                 playback: playback(&obj)?,
+                visual: visual(&obj)?,
                 hold_last_frame: obj.flag("hold_last_frame", false)?,
             },
             "image" => CueKind::Image {
                 media: media(&obj)?,
+                visual: visual(&obj)?,
                 duration: obj.duration("duration")?,
             },
             "light" => CueKind::Light {
@@ -1184,5 +1499,83 @@ cue_lists:
         assert!(err.0.contains("duplicate id \"s\""), "{err}");
         assert!(err.0.contains("targets unknown id \"nope\""), "{err}");
         assert!(load_str("title: x").unwrap_err().0.contains("cute: 1"));
+    }
+
+    #[test]
+    fn loads_video_setup_and_placement() {
+        let show = load_str(
+            "cute: 1
+video:
+  stages: [{id: main, width: 1920, height: 1080}, {id: cyc, width: 4000, height: 1000}]
+  displays: [{id: l, name: DISPLAY2, stage: cyc, region: {x: 0, width: 2000, height: 1000}}]
+cue_lists: [{id: m, cues: [
+  {type: video, id: v, file: a.mp4, stage: cyc, layer: 3, opacity: '40%', fit: none,
+   position: {x: 5}, scale: {x: 2}, rotation: -15, hold_last_frame: true},
+  {type: image, id: i, file: b.png, scale: 0.5},
+  {type: fade, id: f, target: i, opacity: 0, position: {x: 1, y: 2}, scale: 3}]}]",
+        )
+        .unwrap();
+        assert_eq!(show.video.stages[1].width, 4000);
+        let d = &show.video.displays[0];
+        assert_eq!((d.name.as_str(), d.stage.as_str()), ("DISPLAY2", "cyc"));
+        assert_eq!(
+            d.region,
+            Some(Region {
+                x: 0,
+                y: 0,
+                width: 2000,
+                height: 1000
+            })
+        );
+        let v = show.find("v").unwrap().visual().unwrap();
+        assert_eq!(
+            v,
+            &Visual {
+                stage: Some("cyc".into()),
+                layer: Some(3),
+                opacity: 40.0,
+                fit: Fit::None,
+                position: (5.0, 0.0),
+                scale: (2.0, 1.0),
+                rotation: -15.0,
+            }
+        );
+        let i = show.find("i").unwrap().visual().unwrap();
+        assert_eq!((i.scale, i.opacity, i.fit), ((0.5, 0.5), 100.0, Fit::Fit));
+        assert_eq!(show.video.stage_for(i).unwrap().id, "main");
+        let CueKind::Fade(f) = &show.find("f").unwrap().kind else {
+            panic!()
+        };
+        assert!(f.fades_picture());
+        assert_eq!(
+            (f.opacity, f.position, f.scale),
+            (Some(0.0), Some((1.0, 2.0)), Some((3.0, 3.0)))
+        );
+    }
+
+    #[test]
+    fn reports_video_problems() {
+        let err = load_str(
+            "cute: 1
+video:
+  stages: [{id: main, width: 100, height: 100}]
+  displays: [{id: d, stage: main, region: {x: 50, width: 60, height: 10}}, {id: e, stage: gone}]
+cue_lists: [{id: m, cues: [{type: image, id: i, file: b.png, stage: nope}]}]",
+        )
+        .unwrap_err();
+        assert!(err.0.contains("plays on unknown stage \"nope\""), "{err}");
+        assert!(err.0.contains("region goes outside stage"), "{err}");
+        assert!(err.0.contains("shows unknown stage \"gone\""), "{err}");
+        let bad = |cue: &str| {
+            load_str(&format!(
+                "cute: 1\ncue_lists: [{{id: m, cues: [{{type: image, id: i, file: b.png, {cue}}}]}}]"
+            ))
+            .unwrap_err()
+            .0
+        };
+        assert!(bad("opacity: 120").contains("outside 0-100"));
+        assert!(bad("scale: 0").contains("more than 0"));
+        assert!(bad("layer: 1001").contains("0-1000"));
+        assert!(bad("fit: crop").contains("isn't one of"));
     }
 }

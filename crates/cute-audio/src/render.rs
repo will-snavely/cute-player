@@ -1,12 +1,9 @@
 //! Rendering a show to samples without a sound device: for tests, and to hear a show anywhere.
 
-use crate::decode::Clip;
 use crate::mixer::mixer;
-use crate::player::{AudioOutput, LOOKAHEAD, Routing, engine_for, show_time};
+use crate::player::{AudioOutput, LOOKAHEAD, LoadedMedia, Routing, engine_for, show_time};
 use cute_engine::show::Show;
 use cute_engine::{EngineError, Event, Runner};
-use std::collections::HashMap;
-use std::sync::Arc;
 
 /// What the operator does, and when (show seconds).
 #[derive(Debug, Clone, PartialEq)]
@@ -32,17 +29,22 @@ const BLOCK: usize = 256;
 /// Play `script` against the show for `length` seconds (or until everything ends, if None).
 pub fn render(
     show: Show,
-    clips: HashMap<String, Arc<Clip>>,
+    media: LoadedMedia,
     script: &[(f64, Action)],
     rate: u32,
     channels: usize,
     length: Option<f64>,
 ) -> Result<Rendered, EngineError> {
     let (routing, mut warnings) = Routing::for_show(&show, channels);
-    let engine = engine_for(show, &clips)?;
+    warnings.extend(media.warnings.iter().cloned());
+    let engine = engine_for(show, &media)?;
     let (mut mixer, commands, garbage) = mixer(rate, channels);
     let mut runner = Runner::new(engine).with(Box::new(AudioOutput::new(
-        clips, routing, rate, commands, garbage,
+        media.clips,
+        routing,
+        rate,
+        commands,
+        garbage,
     )));
     warnings.extend(runner.unplayed());
     let lookahead = LOOKAHEAD;

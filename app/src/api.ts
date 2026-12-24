@@ -32,6 +32,8 @@ export interface ShowView {
   device: string;
   rate: number;
   channels: number;
+  /** Video displays (windows) the show has; 0 when it has no pictures. */
+  displays: number;
   lists: CueListView[];
   warnings: string[];
 }
@@ -93,6 +95,8 @@ export const player = {
   pause: (cue: string) => invoke<void>("pause", { cue }),
   resume: (cue: string) => invoke<void>("resume", { cue }),
   standby: (list: string, cue: string | null) => invoke<void>("standby", { list, cue }),
+  /** Reopen closed video display windows; returns warnings. */
+  showDisplays: () => invoke<string[]>("show_displays"),
 };
 
 export function onStatus(f: (s: Status) => void): Promise<UnlistenFn> {

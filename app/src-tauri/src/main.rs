@@ -5,12 +5,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod control;
+mod video;
 
 use control::{Command, OpenError, ShowView};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Sender};
-use tauri::{Manager, State};
+use tauri::{AppHandle, Manager, State};
 
 struct Control(Sender<Command>);
 
@@ -88,6 +89,29 @@ fn devices() -> Result<Vec<Device>, String> {
         .collect())
 }
 
+/// A display window's first question: the stages, and what's showing now.
+#[tauri::command]
+fn video_hello(shared: State<'_, video::Shared>) -> cute_video::Batch {
+    shared.catch_up()
+}
+
+/// A display window couldn't load a picture: tell the operator.
+#[tauri::command]
+fn display_problem(app: AppHandle, message: String) {
+    use tauri::Emitter;
+    let _ = app.emit_to("main", "player-error", message);
+}
+
+/// Reopen display windows that were closed. Returns warnings.
+#[tauri::command(async)]
+fn show_displays(app: AppHandle, shared: State<'_, video::Shared>) -> Vec<String> {
+    let batch = shared.catch_up();
+    match batch.messages.first() {
+        Some(setup @ cute_video::Message::Setup { .. }) => video::open_windows(&app, Some(setup)),
+        _ => vec!["The show has no pictures to show.".to_string()],
+    }
+}
+
 #[tauri::command]
 fn go(control: State<'_, Control>, list: Option<String>) -> Result<(), String> {
     control.send(Command::Go(list))
@@ -127,8 +151,10 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            let control = control::spawn(app.handle().clone());
+            let shared = video::Shared::default();
+            let control = control::spawn(app.handle().clone(), shared.clone());
             app.manage(Control(control));
+            app.manage(shared);
             let initial = std::env::args_os()
                 .nth(1)
                 .map(PathBuf::from)
@@ -143,6 +169,9 @@ fn main() {
             initial_show,
             close_show,
             devices,
+            video_hello,
+            display_problem,
+            show_displays,
             go,
             start,
             stop,

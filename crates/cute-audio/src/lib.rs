@@ -12,8 +12,10 @@ pub mod media;
 pub mod mixer;
 pub mod output;
 pub mod player;
+pub mod probe;
 pub mod render;
 
-pub use decode::{Clip, decode_file, write_wav};
+pub use decode::{Clip, decode_file, decode_sound, write_wav};
 pub use media::MediaFiles;
-pub use player::{AudioOutput, LOOKAHEAD, Routing, engine_for, load_media, show_time};
+pub use player::{AudioOutput, LOOKAHEAD, LoadedMedia, Routing, engine_for, load_media, show_time};
+pub use probe::container_length;
