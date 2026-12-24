@@ -24,7 +24,7 @@ Lighting runs on time but isn't output yet.
 
 | Path | What |
 |---|---|
-| `crates/cute-engine` | Show loader and cue engine. No audio, no UI: it decides what happens when, and how loud. Also the `Runner`, which hands the engine's events to outputs. |
+| `crates/cute-engine` | Show loader and cue engine. No audio, no UI: it decides what happens when, and how loud. Also the `Runner`, which hands the engine's events to outputs, editing a show with undo (`edit`), and reading and saving show files as cute writes them (`showfile`). |
 | `crates/cute-audio` | Decoding (symphonia), the real-time mixer, device output (cpal), and `AudioOutput`, which plays audio cues (and videos' sound). Also the device patch and keeping several interfaces in time (`patch`, shared by the app and the command line), patch files (`patch_file`), finding and loading a show's media, and reading video lengths. |
 | `crates/cute-video` | `VideoOutput`, which plays video and image cues by telling a renderer what to show and when. |
 | `crates/cute-player-cli` | The `cute-player` command. |
@@ -131,8 +131,10 @@ coming (every picture is loaded when the show opens).
 Open a show (or drop it on the window), and run it:
 
 - **Space** GO · **Esc** stop all (twice: at once) · **↑ ↓** move standby ·
-  click a cue to stand it by · **Ctrl+O** open.
-- The menus: **Show** (open, recent shows, reload, close, patch files), **Media** (the
+  click a cue to stand it by · **Ctrl+O** open · **Ctrl+S** save ·
+  **Ctrl+Z** undo · **Ctrl+Shift+Z** / **Ctrl+Y** redo.
+- The menus: **Show** (open, recent shows, save, reload, close, patch files),
+  **Edit** (undo, redo), **Media** (the
   media folder), **Audio** (the device patch and interface) and **Video** (the
   display patch, identifying monitors, display windows). Space and Esc keep
   working while a menu is open.
@@ -189,6 +191,22 @@ Open a show (or drop it on the window), and run it:
   `media/door.wav` is found as `door.wav` in it, then as `media/door.wav`,
   then by file name alone; anything not there is looked for beside the
   show. The app remembers the folder for each show.
+- **Editing** (under way: the inspector to edit cues in comes next). A
+  cue's fields can be changed in the open show: its outputs (send levels and
+  matrix), level, fade, waits, continue mode, name, number and notes; not
+  which cues there are or their files. A running cue plays on as it
+  started; an edit applies from the cue's next start. Edits can be undone
+  and redone (also after changing the device patch), and a dot by the show's
+  title marks unsaved ones; opening another show, reloading, closing or
+  quitting asks to save them first.
+- **Saving** writes the show file as cute writes it (`io.dumps`: YAML or
+  JSON as it was, every field kept, even ones the player doesn't read;
+  comments and layout aren't kept). The file as it was is kept as
+  `show.yaml.bak` at the first save of a session. If the file changed on disk
+  since it was opened (saved from cute's editor, say), the app asks before
+  saving over it, and what was there is kept as the `.bak`. The new file is
+  written beside the old and then moved over it, so a crash never leaves
+  half a show.
 
 One control thread owns the engine and the sound device, as the command line
 does; the window only sends it commands and draws what it reports (about 30

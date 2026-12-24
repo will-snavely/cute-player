@@ -64,6 +64,11 @@ pub fn level_value(db: f64) -> Value {
     }
 }
 
+/// A field's value sent as JSON (from the app's window).
+pub fn from_json(value: &serde_json::Value) -> Value {
+    serde_yaml_ng::to_value(value).unwrap_or(Value::Null)
+}
+
 /// A number, whole ones without a decimal point.
 pub fn number_value(n: f64) -> Value {
     if n.fract() == 0.0 && n.abs() < 1e15 {
@@ -89,6 +94,23 @@ pub struct Document {
 
 /// How many edits can be undone.
 const HISTORY: usize = 500;
+
+/// An edit tried on a document: what it would become.
+#[derive(Debug, Clone)]
+pub struct Tried {
+    value: Value,
+    show: Show,
+}
+
+impl Tried {
+    /// The show the edit would give.
+    pub fn show(&self) -> &Show {
+        &self.show
+    }
+}
+
+/// A cue's fields that say which cue it is and where: not edited here.
+const FIXED: [&str; 3] = ["id", "type", "cues"];
 
 impl Document {
     /// A document as read from its file: YAML or JSON text.
@@ -143,12 +165,28 @@ impl Document {
     /// Make an edit, if the show still loads after it (else nothing changes
     /// and the error says why). The show as it is now.
     pub fn apply(&mut self, edit: &Edit) -> Result<&Show> {
+        match self.try_edit(edit)? {
+            Some(tried) => Ok(self.commit(tried)),
+            None => Ok(&self.show),
+        }
+    }
+
+    /// An edit tried, not yet made: the show it would give, to check
+    /// elsewhere first (does the engine take it?), then [`Document::commit`].
+    /// None if it would make no difference.
+    pub fn try_edit(&self, edit: &Edit) -> Result<Option<Tried>> {
         let mut value = self.value.clone();
         apply(&mut value, &self.show, edit)?;
         if value == self.value {
-            return Ok(&self.show);
+            return Ok(None);
         }
         let show = Show::from_value(&value).map_err(|e| EditError(e.to_string()))?;
+        Ok(Some(Tried { value, show }))
+    }
+
+    /// Make an edit tried with [`Document::try_edit`].
+    pub fn commit(&mut self, tried: Tried) -> &Show {
+        let Tried { value, show } = tried;
         let before = std::mem::replace(&mut self.value, value);
         let shown = std::mem::replace(&mut self.show, show);
         self.undo.push((before, shown, self.version));
@@ -158,7 +196,7 @@ impl Document {
         self.redo.clear();
         self.version = self.next;
         self.next += 1;
-        Ok(&self.show)
+        &self.show
     }
 
     /// Undo the last edit; the show as it is then.
@@ -193,6 +231,12 @@ pub fn apply(doc: &mut Value, show: &Show, edit: &Edit) -> Result<()> {
         Edit::Field { cue, path, value } => {
             if path.is_empty() {
                 return Err(EditError("which field?".into()));
+            }
+            if FIXED.contains(&path[0].as_str()) {
+                return Err(EditError(format!(
+                    "a cue's {} can't be changed here",
+                    path[0]
+                )));
             }
             let map = cue_mapping(doc, show, cue)?;
             match value {
@@ -502,6 +546,13 @@ cue_lists:
         assert!(err.0.contains("level isn't a mapping"), "{err}");
         let err = d.apply(&field("nope", &["level"], None)).unwrap_err();
         assert!(err.0.contains("no cue \"nope\""), "{err}");
+        let err = d
+            .apply(&field("a", &["type"], Some("memo".into())))
+            .unwrap_err();
+        assert!(
+            err.0.contains("a cue's type can't be changed here"),
+            "{err}"
+        );
     }
 
     #[test]

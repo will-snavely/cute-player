@@ -5,6 +5,7 @@
 //! - [`runner`]: the engine plus outputs ([`CueOutput`]) that play its cues.
 //! - [`conformance`]: runs cute's conformance cases against the engine.
 //! - [`edit`]: changing a show's cues in its document, with undo.
+//! - [`showfile`]: reading a show file to edit, and saving it as cute writes it.
 //!
 //! No audio here: the engine says what should sound and how loud; outputs
 //! (cute-audio's, for sound) play it.
@@ -14,6 +15,7 @@ pub mod edit;
 pub mod engine;
 pub mod runner;
 pub mod show;
+pub mod showfile;
 
 pub use engine::{Engine, EngineError, Event, EventKind, Look, MediaInfo, RunStatus, Values};
 pub use runner::{CueOutput, Cx, Runner};

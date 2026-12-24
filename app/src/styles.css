@@ -87,6 +87,9 @@ button.primary {
 .showinfo .muted {
   font-size: 0.8rem;
 }
+.showinfo .unsaved {
+  color: var(--amber);
+}
 .spacer {
   flex: 1;
 }

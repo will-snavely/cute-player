@@ -42,7 +42,41 @@ export interface ShowView {
   warnings: string[];
   /** Problems placing the display windows; placing them again replaces these. */
   display_warnings: string[];
+  /** Edited since it was opened or last saved. */
+  changed: boolean;
+  can_undo: boolean;
+  can_redo: boolean;
 }
+
+/** dB, or "-inf" for silence. */
+export type Level = number | "-inf";
+
+/** A change to one cue (cute_engine::edit). */
+export type EditRequest =
+  /** Set a field (`path` into the cue: ["pre_wait"], ["fade", "duration"]...); null removes it. */
+  | { kind: "field"; cue: string; path: string[]; value: unknown }
+  /** Set one of a cue's sends; null removes it. `matrix`: output channel -> [file channel, level][]. */
+  | {
+      kind: "send";
+      cue: string;
+      output: string;
+      send: { level: Level; matrix: [string, [number, Level][]][] | null } | null;
+    };
+
+/** The show after an edit, undo, redo or save. */
+export interface EditView {
+  title: string;
+  lists: CueListView[];
+  changed: boolean;
+  can_undo: boolean;
+  can_redo: boolean;
+}
+
+/** Why the show wasn't saved (save_show's error). */
+export type SaveProblem =
+  /** Changed on disk since it was opened: save with overwrite (what's there is kept as `backup`). */
+  | { kind: "changed_on_disk"; message: string; backup: string }
+  | { kind: "failed"; message: string };
 
 export interface InterfaceView {
   name: string;
@@ -223,6 +257,12 @@ export const player = {
     displayPatch: DisplayPatch | null,
   ) => invoke<ShowView>("open_show", { path, mediaFolder, patch, fallbackDevice, displayPatch }),
   setPatch: (patch: Patch) => invoke<ShowView>("set_patch", { patch }),
+  /** Running cues play on as they started; an edit applies from a cue's next start. */
+  edit: (edit: EditRequest) => invoke<EditView>("edit_cue", { edit }),
+  undo: () => invoke<EditView>("undo_edit"),
+  redo: () => invoke<EditView>("redo_edit"),
+  /** Write the show file; `overwrite` even if it changed on disk. Fails with a SaveProblem. */
+  save: (overwrite: boolean) => invoke<EditView>("save_show", { overwrite }),
   initial: () => invoke<string | null>("initial_show"),
   close: () => invoke<void>("close_show"),
   devices: () => invoke<Device[]>("devices"),

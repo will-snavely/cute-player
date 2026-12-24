@@ -1341,12 +1341,17 @@ fn sends(obj: &Obj) -> Result<Vec<(String, Send)>> {
                             };
                             let mut row = Vec::new();
                             for (fc, db) in sources {
-                                let fc = fc.as_u64().filter(|n| *n >= 1).ok_or_else(|| {
-                                    LoadError(format!(
-                                        "{}: matrix: file channels count from 1",
-                                        s.at
-                                    ))
-                                })?;
+                                // A number, or its text (JSON keys are always text).
+                                let fc = fc
+                                    .as_u64()
+                                    .or_else(|| fc.as_str().and_then(|s| s.trim().parse().ok()))
+                                    .filter(|n| *n >= 1)
+                                    .ok_or_else(|| {
+                                        LoadError(format!(
+                                            "{}: matrix: file channels count from 1",
+                                            s.at
+                                        ))
+                                    })?;
                                 row.push((
                                     fc as u32,
                                     parse_level(db)

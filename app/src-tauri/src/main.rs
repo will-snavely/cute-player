@@ -7,7 +7,7 @@
 mod control;
 mod video;
 
-use control::{Command, OpenError, Patch, PatchHow, ShowView};
+use control::{Command, EditRequest, EditView, OpenError, Patch, PatchHow, SaveProblem, ShowView};
 use cute_audio::patch_file::{self, PatchFile};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -78,6 +78,43 @@ fn set_patch(control: State<'_, Control>, patch: Patch) -> Result<ShowView, Stri
     answer
         .recv()
         .map_err(|_| "the player stopped while changing device".to_string())?
+}
+
+fn ask_edit(control: &Control, change: control::Change) -> Result<EditView, String> {
+    let (reply, answer) = mpsc::channel();
+    control.send(Command::Edit { change, reply })?;
+    answer
+        .recv()
+        .map_err(|_| "the player stopped while editing".to_string())?
+}
+
+/// Change a cue of the open show (the window keeps the result to save).
+#[tauri::command(async)]
+fn edit_cue(control: State<'_, Control>, edit: EditRequest) -> Result<EditView, String> {
+    ask_edit(&control, control::Change::Edit(edit.into()))
+}
+
+#[tauri::command(async)]
+fn undo_edit(control: State<'_, Control>) -> Result<EditView, String> {
+    ask_edit(&control, control::Change::Undo)
+}
+
+#[tauri::command(async)]
+fn redo_edit(control: State<'_, Control>) -> Result<EditView, String> {
+    ask_edit(&control, control::Change::Redo)
+}
+
+/// Write the open show's file, as cute writes it.
+#[tauri::command(async)]
+fn save_show(control: State<'_, Control>, overwrite: bool) -> Result<EditView, SaveProblem> {
+    let (reply, answer) = mpsc::channel();
+    let failed = |message: String| SaveProblem::Failed { message };
+    control
+        .send(Command::Save { overwrite, reply })
+        .map_err(failed)?;
+    answer
+        .recv()
+        .map_err(|_| failed("the player stopped while saving".to_string()))?
 }
 
 #[tauri::command]
@@ -278,6 +315,10 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             open_show,
             set_patch,
+            edit_cue,
+            undo_edit,
+            redo_edit,
+            save_show,
             initial_show,
             close_show,
             devices,

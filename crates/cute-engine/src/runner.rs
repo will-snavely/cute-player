@@ -163,6 +163,18 @@ impl Runner {
         all
     }
 
+    /// Take in an edited show (see [`Engine::update_show`]): outputs get the
+    /// new cues from their next events.
+    pub fn update_show(&mut self, show: crate::Show) -> Result<(), EngineError> {
+        self.engine.update_show(show)?;
+        for cue in self.engine.show.walk() {
+            if let Some((kept, _)) = self.cues.get_mut(&cue.id) {
+                *kept = cue.clone();
+            }
+        }
+        Ok(())
+    }
+
     /// Notes from outputs since the last call.
     pub fn take_notes(&mut self) -> Vec<String> {
         std::mem::take(&mut self.notes)

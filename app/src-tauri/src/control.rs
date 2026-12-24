@@ -11,10 +11,12 @@ use cute_audio::output::{self, Output};
 use cute_audio::patch::{self, Follower};
 use cute_audio::{LoadedMedia, MediaFiles, SlotRoute, engine_for, load_media, show_time};
 use cute_engine::Runner;
+use cute_engine::edit::{self, Document, Edit, SendEdit};
 use cute_engine::show::{ContinueMode, Cue, CueKind, Show};
+use cute_engine::showfile::{SaveError, ShowFile};
 use cute_engine::{Event, EventKind};
 use cute_video::VideoOutput;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -51,16 +53,148 @@ pub enum Command {
         list: String,
         cue: Option<String>,
     },
+    /// Change the open show's cues (see `cute_engine::edit`): running cues
+    /// play on as they started; edits apply from each cue's next start.
+    Edit {
+        change: Change,
+        reply: Sender<Result<EditView, String>>,
+    },
+    /// Write the show file. `overwrite`: even if it changed on disk.
+    Save {
+        overwrite: bool,
+        reply: Sender<Result<EditView, SaveProblem>>,
+    },
+}
+
+/// What an edit command does.
+pub enum Change {
+    Edit(Edit),
+    Undo,
+    Redo,
 }
 
 /// A show read and its media loaded, off the control thread (decoding takes a while).
-/// Cloning shares the decoded sounds.
-#[derive(Clone)]
 pub struct Loaded {
+    source: Source,
+    editing: Editing,
+}
+
+/// The show as loaded, to play it again on another device without
+/// decoding. Cloning shares the decoded sounds.
+#[derive(Clone)]
+struct Source {
     show: Show,
     media: LoadedMedia,
     path: PathBuf,
     media_folder: Option<PathBuf>,
+}
+
+/// The show's file and the document read from it, with its edits.
+struct Editing {
+    file: ShowFile,
+    doc: Document,
+}
+
+/// An edit as the window sends it.
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum EditRequest {
+    /// Set (or, with no value, remove) a field of a cue.
+    Field {
+        cue: String,
+        path: Vec<String>,
+        value: Option<serde_json::Value>,
+    },
+    /// Set (or, with none, remove) one of a cue's sends.
+    Send {
+        cue: String,
+        output: String,
+        send: Option<SendRequest>,
+    },
+}
+
+#[derive(Deserialize)]
+pub struct SendRequest {
+    level: Level,
+    matrix: Option<MatrixRequest>,
+}
+
+/// Output channel -> [(file channel from 1, level)].
+type MatrixRequest = Vec<(String, Vec<(u32, Level)>)>;
+
+/// dB, or "-inf" for silence (JSON has no infinity).
+#[derive(Deserialize, Clone, Copy)]
+#[serde(untagged)]
+enum Level {
+    Db(f64),
+    Text(SilentText),
+}
+
+#[derive(Deserialize, Clone, Copy)]
+enum SilentText {
+    #[serde(rename = "-inf")]
+    Silent,
+}
+
+impl Level {
+    fn db(self) -> f64 {
+        match self {
+            Level::Db(db) => db,
+            Level::Text(SilentText::Silent) => f64::NEG_INFINITY,
+        }
+    }
+}
+
+impl From<EditRequest> for Edit {
+    fn from(request: EditRequest) -> Edit {
+        match request {
+            EditRequest::Field { cue, path, value } => Edit::Field {
+                cue,
+                path,
+                value: value.as_ref().map(edit::from_json),
+            },
+            EditRequest::Send { cue, output, send } => Edit::Send {
+                cue,
+                output,
+                send: send.map(|s| SendEdit {
+                    level: s.level.db(),
+                    matrix: s.matrix.map(|m| {
+                        m.into_iter()
+                            .map(|(out, ins)| {
+                                (out, ins.into_iter().map(|(ch, l)| (ch, l.db())).collect())
+                            })
+                            .collect()
+                    }),
+                }),
+            },
+        }
+    }
+}
+
+/// The show after an edit, undo, redo or save.
+#[derive(Serialize, Clone)]
+pub struct EditView {
+    pub title: String,
+    pub lists: Vec<ListView>,
+    /// Edited since it was opened or last saved.
+    pub changed: bool,
+    pub can_undo: bool,
+    pub can_redo: bool,
+}
+
+/// Why the show wasn't saved.
+#[derive(Serialize, Clone, Debug)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SaveProblem {
+    /// The file changed on disk since it was opened: save again with
+    /// `overwrite` (what's there now is kept as the `.bak`).
+    ChangedOnDisk {
+        message: String,
+        backup: String,
+    },
+    Failed {
+        message: String,
+    },
 }
 
 /// The device patch (cute-audio's): chosen in the window, saved there per show.
@@ -133,13 +267,14 @@ impl From<String> for OpenError {
 
 impl Loaded {
     pub fn show(&self) -> &Show {
-        &self.show
+        &self.source.show
     }
 }
 
 /// Read a show and load its media, looking in `media_folder` first.
 pub fn load(path: &Path, media_folder: Option<PathBuf>) -> Result<Loaded, OpenError> {
-    let show = cute_engine::load_file(path).map_err(|e| e.to_string())?;
+    let (file, doc) = ShowFile::read(path)?;
+    let show = doc.show().clone();
     if show.cue_lists.is_empty() {
         return Err("the show has no cue lists".to_string().into());
     }
@@ -178,10 +313,13 @@ pub fn load(path: &Path, media_folder: Option<PathBuf>) -> Result<Loaded, OpenEr
     }
     let media = load_media(&show, &files).map_err(|errors| errors.join("\n"))?;
     Ok(Loaded {
-        show,
-        media,
-        path: path.to_path_buf(),
-        media_folder,
+        source: Source {
+            show,
+            media,
+            path: path.to_path_buf(),
+            media_folder,
+        },
+        editing: Editing { file, doc },
     })
 }
 
@@ -205,6 +343,10 @@ pub struct ShowView {
     /// Problems placing the display windows (a monitor that isn't
     /// connected...): apart, since placing them again replaces these.
     pub display_warnings: Vec<String>,
+    /// Edited since it was opened or last saved (kept across a new patch).
+    pub changed: bool,
+    pub can_undo: bool,
+    pub can_redo: bool,
 }
 
 #[derive(Serialize, Clone)]
@@ -278,8 +420,12 @@ struct Live {
     output: Output,
     followers: Vec<Follower>,
     first_list: String,
-    /// The show as loaded, to play it again on another device without decoding.
-    source: Loaded,
+    /// The show as loaded (and edited), to play it again on another device
+    /// without decoding.
+    source: Source,
+    editing: Editing,
+    /// The device patch it plays with.
+    patch: Patch,
 }
 
 pub fn spawn(app: AppHandle, shared: Shared) -> Sender<Command> {
@@ -339,11 +485,14 @@ fn handle(app: &AppHandle, shared: &Shared, live: &mut Option<Live>, command: Co
         } => {
             // Let the old show's device go first: some systems allow one stream.
             *live = None;
-            let opened = open(app, shared, *loaded, patch, how);
-            let view = opened.map(|(new, view)| {
-                *live = Some(new);
-                view
-            });
+            let Loaded { source, editing } = *loaded;
+            let opened = open(app, shared, source, editing, patch, how);
+            let view = opened
+                .map(|(new, view)| {
+                    *live = Some(new);
+                    view
+                })
+                .map_err(|(e, _)| e);
             if view.is_err() {
                 shared.reset();
                 video::close_windows(app);
@@ -361,6 +510,24 @@ fn handle(app: &AppHandle, shared: &Shared, live: &mut Option<Live>, command: Co
             let _ = reply.send(set_patch(app, shared, live, patch));
             return;
         }
+        Command::Edit { change, reply } => {
+            let result = match live.as_mut() {
+                Some(show) => edited(app, show, change),
+                None => Err("no show is open".to_string()),
+            };
+            let _ = reply.send(result);
+            return;
+        }
+        Command::Save { overwrite, reply } => {
+            let result = match live.as_mut() {
+                Some(show) => save(show, overwrite),
+                None => Err(SaveProblem::Failed {
+                    message: "no show is open".to_string(),
+                }),
+            };
+            let _ = reply.send(result);
+            return;
+        }
         _ if live.is_none() => Err("no show is open".to_string()),
         command => {
             let show = live.as_mut().expect("checked above");
@@ -376,9 +543,11 @@ fn handle(app: &AppHandle, shared: &Shared, live: &mut Option<Live>, command: Co
                 Command::Pause(id) => engine.pause(&id),
                 Command::Resume(id) => engine.resume(&id),
                 Command::Standby { list, cue } => engine.set_playhead(&list, cue.as_deref()),
-                Command::Open { .. } | Command::Close | Command::SetPatch { .. } => {
-                    unreachable!("handled above")
-                }
+                Command::Open { .. }
+                | Command::Close
+                | Command::SetPatch { .. }
+                | Command::Edit { .. }
+                | Command::Save { .. } => unreachable!("handled above"),
             };
             let events = show.runner.sync();
             send_events(app, &events);
@@ -402,39 +571,164 @@ fn set_patch(
     if !current.runner.engine.active().is_empty() {
         return Err("stop the show before changing the device patch".to_string());
     }
-    let source = current.source.clone();
     let playheads = current.runner.engine.playheads.clone();
     // Let the old device go first: some systems allow one stream.
-    *live = None;
-    let (mut new, view) = open(app, shared, source, patch, PatchHow::Saved)?;
-    for (list, cue) in playheads {
-        let _ = new.runner.engine.set_playhead(&list, cue.as_deref());
-    }
+    let Live {
+        source,
+        editing,
+        patch: before,
+        ..
+    } = live.take().expect("checked above");
+    let reopened = match open(app, shared, source.clone(), editing, patch, PatchHow::Saved) {
+        Ok(opened) => Ok(opened),
+        // Back to the patch it had, so the show (and its edits) stay open.
+        Err((e, editing)) => match open(app, shared, source, *editing, before, PatchHow::Saved) {
+            Ok((old, _)) => {
+                *live = Some(old);
+                restore(live, playheads);
+                return Err(format!("{e} (kept the patch it had)"));
+            }
+            Err((again, _)) => Err(format!("{e}; reopening as it was: {again}")),
+        },
+    };
+    let (new, view) = reopened?;
     *live = Some(new);
+    restore(live, playheads);
     Ok(view)
 }
 
+fn restore(live: &mut Option<Live>, playheads: Vec<(String, Option<String>)>) {
+    if let Some(show) = live {
+        for (list, cue) in playheads {
+            let _ = show.runner.engine.set_playhead(&list, cue.as_deref());
+        }
+    }
+}
+
+/// Make an edit, undo or redo: in the document, then in the engine (which
+/// may refuse it: then it isn't made).
+fn edited(app: &AppHandle, live: &mut Live, change: Change) -> Result<EditView, String> {
+    let Editing { doc, .. } = &mut live.editing;
+    let runner = &mut live.runner;
+    match change {
+        Change::Edit(edit) => {
+            if let Some(tried) = doc.try_edit(&edit).map_err(|e| e.to_string())? {
+                runner
+                    .update_show(tried.show().clone())
+                    .map_err(|e| e.to_string())?;
+                doc.commit(tried);
+            }
+        }
+        Change::Undo => {
+            if let Some(show) = doc.undo()
+                && let Err(e) = runner.update_show(show.clone())
+            {
+                doc.redo();
+                return Err(e.to_string());
+            }
+        }
+        Change::Redo => {
+            if let Some(show) = doc.redo()
+                && let Err(e) = runner.update_show(show.clone())
+            {
+                doc.undo();
+                return Err(e.to_string());
+            }
+        }
+    }
+    live.source.show = live.editing.doc.show().clone();
+    let events = live.runner.sync();
+    send_events(app, &events);
+    Ok(edit_view(live))
+}
+
+fn save(live: &mut Live, overwrite: bool) -> Result<EditView, SaveProblem> {
+    let Editing { file, doc } = &mut live.editing;
+    file.save(doc, overwrite).map_err(|e| match e {
+        SaveError::ChangedOnDisk => SaveProblem::ChangedOnDisk {
+            message: e.to_string(),
+            backup: file.backup_path().display().to_string(),
+        },
+        SaveError::Failed(message) => SaveProblem::Failed { message },
+    })?;
+    Ok(edit_view(live))
+}
+
+fn edit_view(live: &Live) -> EditView {
+    let doc = &live.editing.doc;
+    EditView {
+        title: doc.show().title.clone(),
+        lists: lists(doc.show(), &live.source.media),
+        changed: doc.changed(),
+        can_undo: doc.can_undo(),
+        can_redo: doc.can_redo(),
+    }
+}
+
+fn lists(show: &Show, media: &LoadedMedia) -> Vec<ListView> {
+    show.cue_lists
+        .iter()
+        .map(|l| ListView {
+            id: l.id.clone(),
+            name: l.name.clone(),
+            cues: rows(&l.cues, 0, media),
+        })
+        .collect()
+}
+
+/// Open a show on its devices. On failure, the edits come back, to try again.
 fn open(
     app: &AppHandle,
     shared: &Shared,
-    loaded: Loaded,
+    source: Source,
+    editing: Editing,
     patch: Patch,
     how: PatchHow,
-) -> Result<(Live, ShowView), String> {
-    let source = loaded.clone();
-    let Loaded {
+) -> Result<(Live, ShowView), (String, Box<Editing>)> {
+    match open_source(app, shared, &source, &patch, how) {
+        Ok((runner, output, followers, first_list, mut view)) => {
+            view.changed = editing.doc.changed();
+            view.can_undo = editing.doc.can_undo();
+            view.can_redo = editing.doc.can_redo();
+            Ok((
+                Live {
+                    runner,
+                    output,
+                    followers,
+                    first_list,
+                    source,
+                    editing,
+                    patch,
+                },
+                view,
+            ))
+        }
+        Err(e) => Err((e, Box::new(editing))),
+    }
+}
+
+type Opened = (Runner, Output, Vec<Follower>, String, ShowView);
+
+fn open_source(
+    app: &AppHandle,
+    shared: &Shared,
+    source: &Source,
+    patch: &Patch,
+    how: PatchHow,
+) -> Result<Opened, String> {
+    let Source {
         show,
         media,
         path,
         media_folder,
-    } = loaded;
+    } = source.clone();
     let first_list = show
         .cue_lists
         .first()
         .map(|l| l.id.clone())
         .ok_or("the show has no cue lists")?;
     let devices = output::devices().unwrap_or_default();
-    let interfaces = patch::open(&show, &patch, &devices)?;
+    let interfaces = patch::open(&show, patch, &devices)?;
     let (rate, channels) = (interfaces.main.rate, interfaces.main.channels);
     let mut warnings = interfaces.warnings.clone();
     let routes = &interfaces.routes;
@@ -485,17 +779,12 @@ fn open(
             .collect(),
         patch: patch_view,
         displays: 0,
-        lists: show
-            .cue_lists
-            .iter()
-            .map(|l| ListView {
-                id: l.id.clone(),
-                name: l.name.clone(),
-                cues: rows(&l.cues, 0, &media),
-            })
-            .collect(),
+        lists: lists(&show, &media),
         warnings,
         display_warnings: Vec::new(),
+        changed: false,
+        can_undo: false,
+        can_redo: false,
     };
     // Pictures: the display windows draw them; the pages load the files.
     let pictures = if media.pictures.is_empty() {
@@ -543,16 +832,7 @@ fn open(
         video::close_windows(app);
     }
     view.warnings.extend(runner.unplayed());
-    Ok((
-        Live {
-            runner,
-            output,
-            followers,
-            first_list,
-            source,
-        },
-        view,
-    ))
+    Ok((runner, output, followers, first_list, view))
 }
 
 fn rows(cues: &[Cue], depth: usize, media: &LoadedMedia) -> Vec<CueView> {

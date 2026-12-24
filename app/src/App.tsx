@@ -1,5 +1,6 @@
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { message, open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   errorText,
@@ -11,10 +12,12 @@ import {
   type Device,
   type DisplayPatch,
   type DisplayPatchView,
+  type EditView,
   type OpenError,
   type Patch,
   type PatchFileView,
   type Run,
+  type SaveProblem,
   type ShowView,
   type Status,
 } from "./api";
@@ -171,6 +174,78 @@ export default function App() {
     setTimeout(() => setNotices((n) => n.filter((x) => x.id !== id)), 8000);
   }, []);
 
+  /** The show as an edit, undo, redo or save left it. */
+  const edited = useCallback((view: EditView) => {
+    setShow((s) => (s ? { ...s, ...view } : s));
+  }, []);
+
+  /** Save the open show's file. Whether it was saved. */
+  const saveShow = useCallback(async (): Promise<boolean> => {
+    if (!showRef.current) return false;
+    try {
+      edited(await player.save(false));
+      return true;
+    } catch (e) {
+      const problem = e as SaveProblem;
+      if (problem?.kind !== "changed_on_disk") {
+        notify(`Not saved: ${errorText(e)}`);
+        return false;
+      }
+      const answer = await message(
+        `The show file changed on disk since it was opened (saved from cute's editor?).\n\n` +
+          `Save over it anyway? What's there now is kept as ${baseName(problem.backup)}.`,
+        { title: "Save show", kind: "warning", buttons: { ok: "Save over it", cancel: "Cancel" } },
+      );
+      if (answer !== "Save over it" && answer !== "Ok") return false;
+      try {
+        edited(await player.save(true));
+        return true;
+      } catch (again) {
+        notify(`Not saved: ${errorText(again)}`);
+        return false;
+      }
+    }
+  }, [edited, notify]);
+
+  /** Before the open show goes (another opens, it reloads or closes): with
+   *  unsaved edits, ask to save them. Whether to go on. */
+  const settleEdits = useCallback(async (): Promise<boolean> => {
+    const current = showRef.current;
+    if (!current?.changed) return true;
+    const answer = await message(`Save the changes to ${baseName(current.path)}?`, {
+      title: "Unsaved changes",
+      kind: "warning",
+      buttons: { yes: "Save", no: "Don't save", cancel: "Cancel" },
+    });
+    if (answer === "Save" || answer === "Yes") return saveShow();
+    return answer === "Don't save" || answer === "No";
+  }, [saveShow]);
+
+  // (With nothing to undo or redo, the player changes nothing.)
+  const undo = useCallback(() => {
+    if (!showRef.current) return;
+    void player
+      .undo()
+      .then(edited)
+      .catch((e) => notify(errorText(e)));
+  }, [edited, notify]);
+
+  const redo = useCallback(() => {
+    if (!showRef.current) return;
+    void player
+      .redo()
+      .then(edited)
+      .catch((e) => notify(errorText(e)));
+  }, [edited, notify]);
+
+  // Closing the window with unsaved edits: ask first.
+  useEffect(() => {
+    const off = getCurrentWindow().onCloseRequested(async (e) => {
+      if (!(await settleEdits())) e.preventDefault();
+    });
+    return () => void off.then((f) => f());
+  }, [settleEdits]);
+
   const cues = useMemo(() => {
     const byId = new Map<string, CueRow>();
     for (const l of show?.lists ?? []) for (const c of l.cues) byId.set(c.id, c);
@@ -197,6 +272,7 @@ export default function App() {
    */
   const load = useCallback(
     async (path: string, folder?: string | null) => {
+      if (!(await settleEdits())) return;
       const remembered = mediaFolders()[path] ?? null;
       const media = folder === undefined ? remembered : folder;
       setOpening(path);
@@ -278,7 +354,7 @@ export default function App() {
         setOpening(null);
       }
     },
-    [notify],
+    [notify, settleEdits],
   );
 
   const refreshDevices = useCallback(() => {
@@ -340,6 +416,7 @@ export default function App() {
   );
 
   const closeShow = useCallback(async () => {
+    if (!(await settleEdits())) return;
     try {
       await player.close();
       setShow(null);
@@ -348,7 +425,7 @@ export default function App() {
     } catch (e) {
       notify(errorText(e));
     }
-  }, [notify]);
+  }, [notify, settleEdits]);
 
   /** Close the device patch dialog, then open the display one if it's waiting. */
   const donePatching = useCallback(() => {
@@ -526,8 +603,30 @@ export default function App() {
         return;
       }
       // Menus and fields keep their keys, except Esc: stop all works from anywhere.
-      const inField = e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement;
+      const inField =
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLSelectElement ||
+        e.target instanceof HTMLTextAreaElement;
+      const ctrl = e.ctrlKey || e.metaKey;
+      // Save works from a field too (it saves what's been edited, not the field).
+      if (ctrl && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        if (showRef.current?.changed) void saveShow();
+        return;
+      }
       if (inField && e.key !== "Escape") return;
+      // Undo and redo the show's edits (in a field, the field's own).
+      if (ctrl && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        if (e.shiftKey) redo();
+        else undo();
+        return;
+      }
+      if (ctrl && e.key.toLowerCase() === "y") {
+        e.preventDefault();
+        redo();
+        return;
+      }
       if (e.key === " " && !e.repeat) {
         e.preventDefault();
         go();
@@ -549,7 +648,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [go, stopAll, moveStandby, chooseFile]);
+  }, [go, stopAll, moveStandby, chooseFile, saveShow, undo, redo]);
 
   const standbyRow = playhead ? cues.get(playhead) : undefined;
 
@@ -575,6 +674,15 @@ export default function App() {
                 ))}
               </>
             )}
+            <MenuSeparator />
+            <MenuItem
+              onSelect={() => void saveShow()}
+              disabled={!show?.changed}
+              shortcut="Ctrl+S"
+              title="Write the edits to the show file (the file as it was is kept as .bak)"
+            >
+              Save show
+            </MenuItem>
             <MenuSeparator />
             <MenuItem
               onSelect={() => show && void load(show.path, show.media_folder)}
@@ -609,6 +717,17 @@ export default function App() {
             >
               Save patch…
             </MenuItem>
+          </Menu>
+
+          <Menu name="Edit">
+            <MenuItem onSelect={undo} disabled={!show?.can_undo} shortcut="Ctrl+Z">
+              Undo
+            </MenuItem>
+            <MenuItem onSelect={redo} disabled={!show?.can_redo} shortcut="Ctrl+Shift+Z">
+              Redo
+            </MenuItem>
+            <MenuSeparator />
+            <MenuNote>Running cues play on as they started; an edit applies from a cue's next start.</MenuNote>
           </Menu>
 
           <Menu name="Media">
@@ -729,8 +848,15 @@ export default function App() {
           </Menu>
         </MenuBar>
         {show && (
-          <div className="showinfo" title={show.path}>
-            <strong>{show.title || baseName(show.path)}</strong>
+          <div className="showinfo" title={show.changed ? `${show.path} (edited, not saved)` : show.path}>
+            <strong>
+              {show.changed && (
+                <span className="unsaved" aria-label="edited, not saved">
+                  ●{" "}
+                </span>
+              )}
+              {show.title || baseName(show.path)}
+            </strong>
             <span className="muted">
               {show.device}
               {show.interfaces.length > 1 ? ` + ${show.interfaces.length - 1}` : ""}
