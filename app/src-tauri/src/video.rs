@@ -404,9 +404,11 @@ pub fn open_windows(app: &AppHandle, setup: Option<&Message>) -> Vec<String> {
                 }
             }
             (placed, None) => {
+                // Black from the start: no white flash on the audience's screen.
                 let builder =
                     WebviewWindowBuilder::new(app, &label, WebviewUrl::App("display.html".into()))
                         .title(format!("cute player: {what}"))
+                        .background_color(tauri::window::Color(0, 0, 0, 255))
                         .focused(false);
                 match placed {
                     Placed::Monitor(i) => {

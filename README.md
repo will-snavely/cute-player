@@ -127,7 +127,10 @@ Open a show (or drop it on the window), and run it:
   working while a menu is open.
 - **Display patch:** **Video → Display patch…** says where each of the
   show's displays shows on this computer: full screen on a monitor, in a
-  window, or off. Monitors are listed with their size and place, numbered
+  window, or off. On a monitor a display has no title bar or border, covers
+  the taskbar, hides the pointer, and shows nothing but pictures (black
+  from the moment it opens; problems go to the main window, not the
+  audience's screen). Monitors are listed with their size and place, numbered
   left to right; **Identify** shows each one's number on it for a few
   seconds. Two displays on one monitor, a monitor shaped differently from
   the display's picture (it's fitted, with bars), or a saved monitor that

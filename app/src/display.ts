@@ -53,6 +53,18 @@ const region = document.getElementById("region") as HTMLDivElement;
 const stageEl = document.getElementById("stage") as HTMLDivElement;
 const note = document.getElementById("note") as HTMLDivElement;
 
+// Problems are written small in a corner of preview windows; a window that
+// fills its screen is the audience's, so it shows nothing but pictures (the
+// operator hears of problems in the main window).
+function fillsScreen() {
+  return innerWidth >= screen.width - 1 && innerHeight >= screen.height - 1;
+}
+function placeNote() {
+  note.hidden = fillsScreen();
+}
+addEventListener("resize", placeNote);
+placeNote();
+
 // --- The show's clock, as heard -------------------------------------------
 // Each batch says what time it was sent at. Delivery only ever makes a batch
 // late, so the best estimate of the offset is the largest seen lately.
