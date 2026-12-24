@@ -161,6 +161,135 @@ fn status_reports_elapsed_and_length() {
     assert!((p.duration.unwrap() - 6.5).abs() < 1e-9, "{p:?}");
 }
 
+fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-6
+}
+
+#[test]
+fn a_fade_moves_a_picture() {
+    let mut e = engine(
+        "cute: 1\ncue_lists: [{id: main, cues: [
+           {type: image, id: i, file: a.png, opacity: 80, position: {x: 10}, rotation: 5, pre_wait: 1},
+           {type: fade, id: f, target: i, duration: 2, curve: linear,
+            opacity: 20, position: {x: 110, y: -50}, scale: 3, rotation: 45, level: -10}]}]",
+        1.0,
+    );
+    e.start("i").unwrap();
+    e.advance(0.5).unwrap();
+    assert_eq!(e.look("i"), None, "not seen during its pre-wait");
+    e.advance(1.0).unwrap();
+    let look = e.look("i").unwrap();
+    assert_eq!(
+        (look.opacity, look.position, look.scale, look.rotation),
+        (80.0, (10.0, 0.0), (1.0, 1.0), 5.0)
+    );
+    e.start("f").unwrap();
+    e.advance(2.0).unwrap();
+    let half = e.look("i").unwrap();
+    assert!(close(half.opacity, 50.0) && close(half.position.0, 60.0));
+    assert!(close(half.position.1, -25.0) && close(half.scale.0, 2.0));
+    assert!(close(half.rotation, 25.0));
+    assert_eq!(e.values("i"), None, "an image has no sound to fade");
+    e.advance(5.0).unwrap();
+    let end = e.look("i").unwrap();
+    assert_eq!(
+        (end.opacity, end.position, end.scale, end.rotation),
+        (20.0, (110.0, -50.0), (3.0, 3.0), 45.0)
+    );
+}
+
+#[test]
+fn relative_picture_fades_add_and_scales_multiply() {
+    let mut e = engine(
+        "cute: 1\ncue_lists: [{id: main, cues: [
+           {type: video, id: v, file: a.mp4, opacity: 70, scale: 2, rotation: 10},
+           {type: fade, id: f, target: v, duration: 0, mode: relative,
+            opacity: 50, scale: {x: 1.5, y: 0.5}, rotation: -30}]}]",
+        10.0,
+    );
+    e.start("v").unwrap();
+    e.advance(1.0).unwrap();
+    e.start("f").unwrap();
+    e.advance(1.0).unwrap();
+    let look = e.look("v").unwrap();
+    assert_eq!(look.opacity, 100.0, "opacity stays within 0-100");
+    assert_eq!((look.scale, look.rotation), ((3.0, 1.0), -20.0));
+    assert!(e.values("v").is_some(), "the sound plays on");
+}
+
+#[test]
+fn a_group_fade_moves_pictures_and_sounds() {
+    let mut e = engine(
+        "cute: 1\ncue_lists: [{id: main, cues: [
+           {type: group, id: g, mode: timeline, cues: [
+             {type: image, id: i, file: a.png},
+             {type: audio, id: a, file: b.wav}]},
+           {type: fade, id: f, target: g, duration: 1, opacity: 0, level: -20,
+            stop_target_when_done: true}]}]",
+        10.0,
+    );
+    e.start("g").unwrap();
+    e.advance(1.0).unwrap();
+    e.start("f").unwrap();
+    e.advance(1.5).unwrap();
+    assert!(close(e.look("i").unwrap().opacity, 50.0));
+    assert!(close(e.values("a").unwrap().level, -10.0));
+    e.advance(2.0).unwrap();
+    assert!(e.active().is_empty(), "{:?}", e.active());
+}
+
+#[test]
+fn pausing_a_picture_fade_holds_the_picture() {
+    let mut e = engine(
+        "cute: 1\ncue_lists: [{id: main, cues: [
+           {type: image, id: i, file: a.png},
+           {type: fade, id: f, target: i, duration: 4, curve: linear, position: {x: 400}}]}]",
+        1.0,
+    );
+    e.start("i").unwrap();
+    e.start("f").unwrap();
+    e.advance(1.0).unwrap();
+    e.pause("f").unwrap();
+    e.advance(3.0).unwrap();
+    assert!(close(e.look("i").unwrap().position.0, 100.0));
+    e.resume("f").unwrap();
+    e.advance(4.0).unwrap();
+    assert!(close(e.look("i").unwrap().position.0, 200.0));
+}
+
+#[test]
+fn pictures_fade_in_and_out_from_black() {
+    let mut e = engine(
+        "cute: 1\ncue_lists: [{id: main, cues: [
+           {type: image, id: i, file: a.png, opacity: 50, duration: 10, fade_in: 2, fade_out: 4},
+           {type: video, id: v, file: a.mp4, fade_out: 2},
+           {type: image, id: off, file: a.png, armed: false}]}]",
+        8.0,
+    );
+    e.start("i").unwrap();
+    e.start("v").unwrap();
+    e.start("off").unwrap();
+    e.advance(0.0).unwrap();
+    let opacity = |e: &Engine, cue: &str| e.look(cue).unwrap().opacity;
+    assert_eq!(opacity(&e, "i"), 0.0);
+    assert_eq!(opacity(&e, "off"), 0.0, "a disarmed picture isn't seen");
+    e.advance(1.0).unwrap();
+    assert!(close(opacity(&e, "i"), 25.0), "s-curve halfway up");
+    e.advance(5.0).unwrap();
+    assert_eq!(opacity(&e, "i"), 50.0);
+    assert_eq!(opacity(&e, "v"), 100.0);
+    e.advance(7.0).unwrap();
+    assert!(
+        close(opacity(&e, "v"), 50.0),
+        "1 s of the video's 2 s fade-out left"
+    );
+    e.advance(8.0).unwrap();
+    assert!(
+        close(opacity(&e, "i"), 25.0),
+        "2 s of the image's 4 s fade-out left"
+    );
+}
+
 #[test]
 fn stopping_a_cue_list_stops_its_cues_and_continues() {
     let mut e = engine(

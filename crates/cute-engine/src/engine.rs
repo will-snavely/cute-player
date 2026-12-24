@@ -90,6 +90,34 @@ pub struct Values {
     pub gains: Vec<(String, Vec<(String, f64)>)>,
 }
 
+/// How a picture (a video or image cue) looks at a moment: its visual fields
+/// as fades have moved them (§4.2), with `fade_in`/`fade_out` taking opacity
+/// up from and down to nothing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Look {
+    /// 0-100.
+    pub opacity: f64,
+    pub position: (f64, f64),
+    pub scale: (f64, f64),
+    /// Degrees clockwise.
+    pub rotation: f64,
+}
+
+/// The values a picture fade moves, as kept per run.
+const PICTURE_KEYS: [&str; 6] = [
+    "opacity",
+    "position.x",
+    "position.y",
+    "scale.x",
+    "scale.y",
+    "rotation",
+];
+
+/// Whether a value is a level in dB (faded in dB, −inf at the floor).
+fn is_level(key: &str) -> bool {
+    matches!(key, "level" | "panic" | "retrigger") || key.starts_with("outputs.")
+}
+
 /// An active cue's progress (`Engine::status`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunStatus {
@@ -695,6 +723,19 @@ impl Engine {
         })
     }
 
+    /// A picture cue's look now: None unless it's a video or image cue past its pre-wait.
+    pub fn look(&self, cue: &str) -> Option<Look> {
+        let run = self.active_run(cue)?;
+        self.param(run, "opacity")?;
+        let get = |key: &str| self.param_value(run, key);
+        Some(Look {
+            opacity: (get("opacity") * self.picture_envelope(run)).clamp(0.0, 100.0),
+            position: (get("position.x"), get("position.y")),
+            scale: (get("scale.x"), get("scale.y")),
+            rotation: get("rotation"),
+        })
+    }
+
     /// Record a cue's values as an event (the conformance cases' `probe`).
     pub fn probe(&mut self, cue: &str) {
         let kind = match self.values(cue) {
@@ -1035,16 +1076,22 @@ impl Engine {
             CueKind::Audio(p) => self.start_sound(run, &cue, p),
             CueKind::Video {
                 playback,
+                visual,
                 hold_last_frame,
-                ..
             } => {
                 self.start_sound(run, &cue, playback);
+                self.add_picture(run, &cue, visual);
                 if *hold_last_frame {
                     let t = self.runs[run].end_timer.take();
                     self.cancel(t);
                 }
             }
-            CueKind::Image { duration, .. } => self.end_after(run, duration.unwrap_or(INF)),
+            CueKind::Image {
+                duration, visual, ..
+            } => {
+                self.add_picture(run, &cue, visual);
+                self.end_after(run, duration.unwrap_or(INF))
+            }
             CueKind::Light { duration, up, down } => {
                 self.end_after(run, up.unwrap_or(*duration).max(down.unwrap_or(*duration)))
             }
@@ -1711,6 +1758,52 @@ impl Engine {
         }
     }
 
+    /// A picture's values, from its visual fields (a disarmed one isn't seen).
+    fn add_picture(&mut self, run: RunId, cue: &Cue, visual: &Visual) {
+        let opacity = if cue.armed { visual.opacity } else { 0.0 };
+        let values = [
+            opacity,
+            visual.position.0,
+            visual.position.1,
+            visual.scale.0,
+            visual.scale.1,
+            visual.rotation,
+        ];
+        for (key, value) in PICTURE_KEYS.iter().zip(values) {
+            self.set_param(run, key, Param { value, ramp: None });
+        }
+    }
+
+    /// fade_in / fade_out for a picture: a factor on its opacity, 0-1. It
+    /// comes up from nothing over the first `fade_in` seconds of the action
+    /// and goes down to nothing over the last `fade_out` (as the sound does, §4.1).
+    fn picture_envelope(&self, run: RunId) -> f64 {
+        let cue = &self.cues[&self.runs[run].cue];
+        let (media, looped, duration) = match &cue.kind {
+            CueKind::Video { playback, .. } => (&playback.media, playback.looped, None),
+            CueKind::Image {
+                media, duration, ..
+            } => (media, false, *duration),
+            _ => return 1.0,
+        };
+        let played = self.local(self.runs[run].clock, self.now) - cue.pre_wait;
+        let mut k = 1.0;
+        if media.fade_in > 0.0 && played < media.fade_in {
+            k *= shape(FadeCurve::SCurve, played / media.fade_in);
+        }
+        if media.fade_out > 0.0 && !looped {
+            let left = if self.runs[run].sound.is_some() {
+                self.remaining(run)
+            } else {
+                duration.map_or(INF, |d| d - played)
+            };
+            if left < media.fade_out {
+                k *= shape(FadeCurve::SCurve, left / media.fade_out);
+            }
+        }
+        k
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn ramp(
         &mut self,
@@ -1752,10 +1845,17 @@ impl Engine {
             self.rebase(run);
         }
         let start = self.param_value(run, key);
-        let end = match (relative, key == "rate") {
+        // Rates and scales multiply; levels (dB), opacity, position and rotation add.
+        let multiplies = key == "rate" || key.starts_with("scale.");
+        let end = match (relative, multiplies) {
             (false, _) => end,
             (true, true) => start * end,
             (true, false) => start + end,
+        };
+        let end = if key == "opacity" {
+            end.clamp(0.0, 100.0)
+        } else {
+            end
         };
         self.set_param(
             run,
@@ -1767,7 +1867,7 @@ impl Engine {
                     end,
                     curve,
                     progress,
-                    db: key != "rate",
+                    db: is_level(key),
                     fade,
                 }),
             },
@@ -1795,6 +1895,20 @@ impl Engine {
         }
         if let Some(rate) = cue.rate {
             changes.push(("rate".into(), rate));
+        }
+        if let Some(opacity) = cue.opacity {
+            changes.push(("opacity".into(), opacity));
+        }
+        if let Some((x, y)) = cue.position {
+            changes.push(("position.x".into(), x));
+            changes.push(("position.y".into(), y));
+        }
+        if let Some((x, y)) = cue.scale {
+            changes.push(("scale.x".into(), x));
+            changes.push(("scale.y".into(), y));
+        }
+        if let Some(rotation) = cue.rotation {
+            changes.push(("rotation".into(), rotation));
         }
         for (out, send) in &cue.outputs {
             if let Some(level) = send.level {
@@ -1886,8 +2000,9 @@ impl Engine {
             }
             runs
         };
+        // Cues with something to fade: a sound, a picture or both.
         runs.into_iter()
-            .filter(|&r| self.runs[r].sound.is_some())
+            .filter(|&r| !self.runs[r].params.is_empty())
             .collect()
     }
 }

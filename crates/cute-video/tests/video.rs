@@ -227,6 +227,86 @@ fn a_late_renderer_catches_up() {
     assert_eq!(replay.catch_up().messages.len(), 2, "the image is gone");
 }
 
+/// The look keyframes sent for a cue: (at, opacity, x).
+fn keys(rig: &Rig, cue: &str) -> Vec<(f64, f64, f64)> {
+    rig.messages()
+        .into_iter()
+        .filter_map(|m| match m {
+            Message::Look { cue: c, at, look } if c == cue => Some((at, look.opacity, look.x)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Where the renderer puts a picture at `t`, from keyframes.
+fn between(keys: &[(f64, f64, f64)], t: f64) -> (f64, f64) {
+    let i = keys
+        .iter()
+        .rposition(|k| k.0 <= t)
+        .expect("a keyframe by then");
+    let a = keys[i];
+    let Some(b) = keys.get(i + 1) else {
+        return (a.1, a.2);
+    };
+    let k = (t - a.0) / (b.0 - a.0);
+    (a.1 + (b.1 - a.1) * k, a.2 + (b.2 - a.2) * k)
+}
+
+#[test]
+fn a_fade_sends_keyframes_while_the_picture_moves() {
+    let mut rig = rig(
+        "cute: 1\ncue_lists: [{id: main, cues: [
+           {type: image, id: i, file: a.png, position: {x: 20}},
+           {type: fade, id: f, target: i, duration: 1, curve: linear, opacity: 0, position: {x: 120}}]}]",
+        1.0,
+    );
+    rig.runner.engine.start("i").unwrap();
+    rig.runner.sync();
+    rig.to(0.5);
+    match &rig.of("show")[0] {
+        Message::Show { look, .. } => assert_eq!((look.opacity, look.x), (1.0, 20.0)),
+        other => panic!("{other:?}"),
+    }
+    assert!(keys(&rig, "i").is_empty(), "nothing moves, nothing sent");
+
+    rig.runner.engine.start("f").unwrap();
+    rig.runner.sync();
+    rig.to(2.0);
+    let keys = keys(&rig, "i");
+    assert_eq!(
+        keys[0],
+        (0.5, 1.0, 20.0),
+        "it moves from when the fade starts"
+    );
+    let last = keys.last().unwrap();
+    assert_eq!((last.1, last.2), (0.0, 120.0));
+    assert!(last.0 <= 1.5 + 0.03, "then it's still: {last:?}");
+    assert!(
+        keys.len() < 60,
+        "about every {} s: {}",
+        cute_video::LOOK_EVERY,
+        keys.len()
+    );
+    for t in [0.5, 0.73, 1.0, 1.31, 1.5, 1.9] {
+        let (opacity, x) = between(&keys, t);
+        let p = ((t - 0.5) / 1.0_f64).clamp(0.0, 1.0);
+        assert!((opacity - (1.0 - p)).abs() < 1e-6, "{t}: {opacity}");
+        assert!((x - (20.0 + 100.0 * p)).abs() < 1e-4, "{t}: {x}");
+    }
+
+    let mut replay = Replay::default();
+    for b in rig.batches.borrow().iter() {
+        replay.apply(b);
+    }
+    let looks: Vec<Message> = replay
+        .catch_up()
+        .messages
+        .into_iter()
+        .filter(|m| matches!(m, Message::Look { .. }))
+        .collect();
+    assert_eq!(looks.len(), 1, "a late renderer needs only where it is now");
+}
+
 #[test]
 fn shows_without_a_setup_get_a_stage_and_a_preview() {
     let rig = rig(

@@ -13,6 +13,6 @@ pub mod engine;
 pub mod runner;
 pub mod show;
 
-pub use engine::{Engine, EngineError, Event, EventKind, MediaInfo, RunStatus, Values};
+pub use engine::{Engine, EngineError, Event, EventKind, Look, MediaInfo, RunStatus, Values};
 pub use runner::{CueOutput, Cx, Runner};
 pub use show::{LoadError, Show, load_file, load_str};

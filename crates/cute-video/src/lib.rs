@@ -12,7 +12,7 @@
 //! renderer keeps its clock.
 
 use cute_engine::show::{Cue, CueKind, Show, Visual};
-use cute_engine::{CueOutput, Cx, Engine, Event, EventKind};
+use cute_engine::{CueOutput, Cx, Engine, Event, EventKind, Look};
 use serde::Serialize;
 use std::collections::HashMap;
 
@@ -22,6 +22,10 @@ pub const DEFAULT_STAGE: (u32, u32) = (1920, 1080);
 pub const DEFAULT_LAYER: u32 = 500;
 /// How often (show seconds) playing videos' positions are sent.
 pub const SYNC_EVERY: f64 = 0.25;
+/// How often (show seconds) a moving picture's look is sent; the renderer
+/// draws the moments between. Under the engine's lookahead, so the next
+/// one is there before it's needed.
+pub const LOOK_EVERY: f64 = 0.02;
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct StageView {
@@ -64,6 +68,45 @@ pub struct PictureView {
     pub start: f64,
 }
 
+/// How a picture looks at a moment (fades move it).
+#[derive(Serialize, Clone, Copy, Debug, PartialEq)]
+pub struct LookView {
+    /// 0-1.
+    pub opacity: f64,
+    pub x: f64,
+    pub y: f64,
+    pub scale_x: f64,
+    pub scale_y: f64,
+    /// Degrees clockwise.
+    pub rotation: f64,
+}
+
+impl From<Look> for LookView {
+    fn from(l: Look) -> LookView {
+        LookView {
+            opacity: l.opacity / 100.0,
+            x: l.position.0,
+            y: l.position.1,
+            scale_x: l.scale.0,
+            scale_y: l.scale.1,
+            rotation: l.rotation,
+        }
+    }
+}
+
+impl LookView {
+    fn of(p: &PictureView) -> LookView {
+        LookView {
+            opacity: p.opacity,
+            x: p.x,
+            y: p.y,
+            scale_x: p.scale_x,
+            scale_y: p.scale_y,
+            rotation: p.rotation,
+        }
+    }
+}
+
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct VideoPosition {
     pub cue: String,
@@ -82,14 +125,23 @@ pub enum Message {
         displays: Vec<DisplayView>,
         pictures: Vec<PictureView>,
     },
-    /// Show a picture from `at`; a video plays from `position` at `rate`.
-    /// Higher `order` is on top among cues on the same layer.
+    /// Show a picture from `at`, looking like `look`; a video plays from
+    /// `position` at `rate`. Higher `order` is on top among cues on the same layer.
     Show {
         cue: String,
         at: f64,
         position: f64,
         rate: f64,
         order: u64,
+        look: LookView,
+    },
+    /// How a picture looks at `at`: a keyframe while fades move it. Between
+    /// two keyframes it moves straight from one to the next; after the
+    /// last, it stays.
+    Look {
+        cue: String,
+        at: f64,
+        look: LookView,
     },
     Pause {
         cue: String,
@@ -102,7 +154,8 @@ pub enum Message {
         position: f64,
         rate: f64,
     },
-    /// Fade a picture out over `duration` seconds from `at` (a stop all's fade).
+    /// Fade a picture out over `duration` seconds from `at` (a stop all's
+    /// fade), on top of its look.
     FadeOut {
         cue: String,
         at: f64,
@@ -133,12 +186,60 @@ struct Picture {
     pass: f64,
     /// Plays its pass once, so it rests on its last frame.
     once: bool,
+    /// How it looks before fades move it.
+    look: LookView,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 struct Shown {
     paused: bool,
     fading: bool,
+    /// The last look sent, and for when.
+    sent: (f64, LookView),
+    /// The last look seen (each sync), and for when.
+    seen: (f64, LookView),
+    /// Changing since the last look sent: keyframes go out every `LOOK_EVERY`.
+    moving: bool,
+}
+
+impl Shown {
+    fn new(at: f64, look: LookView) -> Shown {
+        Shown {
+            paused: false,
+            fading: false,
+            sent: (at, look),
+            seen: (at, look),
+            moving: false,
+        }
+    }
+
+    /// The keyframes to send for how it looks at `now`.
+    fn track(&mut self, now: f64, look: LookView) -> Vec<(f64, LookView)> {
+        // Exact comparisons: a still picture's values repeat exactly, and a
+        // slow fade's tiny steps still count as moving.
+        let mut keys = Vec::new();
+        if look == self.sent.1 {
+            self.moving = false;
+        } else if !self.moving {
+            // It held still until a moment ago: pin that, so the move
+            // starts when it did.
+            if self.seen.0 > self.sent.0 {
+                keys.push(self.seen);
+            }
+            keys.push((now, look));
+            self.moving = true;
+        } else if look == self.seen.1 && self.seen.0 > self.sent.0 {
+            // It stopped a moment ago: pin where, so the move ends when it did.
+            keys.push(self.seen);
+        } else if now - self.sent.0 >= LOOK_EVERY - 1e-9 {
+            keys.push((now, look));
+        }
+        if let Some(&last) = keys.last() {
+            self.sent = last;
+        }
+        self.seen = (now, look);
+        keys
+    }
 }
 
 /// Plays video and image cues by telling a renderer what to show.
@@ -165,11 +266,18 @@ impl VideoOutput {
         sink: Box<dyn FnMut(Batch)>,
     ) -> VideoOutput {
         let setup = setup(show, sources);
+        let Message::Setup {
+            pictures: views, ..
+        } = &setup
+        else {
+            unreachable!("setup() makes a setup message")
+        };
         let mut pictures = HashMap::new();
-        for cue in show.walk() {
-            if cue.visual().is_none() || !sources.contains_key(&cue.id) {
+        for view in views {
+            let Some(cue) = show.find(&view.cue) else {
                 continue;
-            }
+            };
+            let look = LookView::of(view);
             let picture = match &cue.kind {
                 CueKind::Video { playback: p, .. } => {
                     let length = lengths.get(&cue.id).copied().unwrap_or(0.0);
@@ -179,6 +287,7 @@ impl VideoOutput {
                         start: p.start,
                         pass: (end - p.start).max(0.0),
                         once: !p.looped && p.play_count <= 1,
+                        look,
                     }
                 }
                 _ => Picture {
@@ -186,6 +295,7 @@ impl VideoOutput {
                     start: 0.0,
                     pass: 0.0,
                     once: true,
+                    look,
                 },
             };
             pictures.insert(cue.id.clone(), picture);
@@ -262,7 +372,15 @@ impl CueOutput for VideoOutput {
         let message = match event.kind {
             EventKind::Action => {
                 self.order += 1;
-                self.shown.insert(id.clone(), Shown::default());
+                // Gone already (an image with no duration) or disarmed: unseen.
+                let look = cx.engine.look(&id).map_or(
+                    LookView {
+                        opacity: 0.0,
+                        ..picture.look
+                    },
+                    LookView::from,
+                );
+                self.shown.insert(id.clone(), Shown::new(event.at, look));
                 let rate = cx.engine.values(&id).map_or(1.0, |v| v.rate);
                 Message::Show {
                     cue: id,
@@ -270,6 +388,7 @@ impl CueOutput for VideoOutput {
                     position: picture.start,
                     rate,
                     order: self.order,
+                    look,
                 }
             }
             EventKind::Paused if self.shown.contains_key(&id) => {
@@ -329,6 +448,24 @@ impl CueOutput for VideoOutput {
                     .map(|s| (s.cue, engine.panic_time))
                     .collect(),
             };
+            let mut ids: Vec<&String> = self.shown.keys().collect();
+            ids.sort();
+            let mut looks = Vec::new();
+            for id in ids {
+                if let Some(look) = engine.look(id) {
+                    looks.push((id.clone(), LookView::from(look)));
+                }
+            }
+            for (id, look) in looks {
+                let shown = self.shown.get_mut(&id).expect("listed");
+                for (at, look) in shown.track(engine.now, look) {
+                    self.pending.push(Message::Look {
+                        cue: id.clone(),
+                        at,
+                        look,
+                    });
+                }
+            }
             for (id, duration) in fading {
                 if let Some(s) = self.shown.get_mut(&id)
                     && !s.fading
@@ -476,16 +613,6 @@ pub fn warnings(show: &Show) -> Vec<String> {
             ));
         }
     }
-    for cue in show.walk() {
-        if let CueKind::Fade(f) = &cue.kind
-            && f.fades_picture()
-        {
-            out.push(format!(
-                "{}: picture fades (opacity, position, scale, rotation) don't run yet.",
-                cue.label()
-            ));
-        }
-    }
     out
 }
 
@@ -516,6 +643,13 @@ impl Replay {
                 | Message::Resume { cue, .. }
                 | Message::FadeOut { cue, .. } => {
                     if let Some((_, list)) = self.live.iter_mut().find(|(c, _)| c == cue) {
+                        list.push(message.clone());
+                    }
+                }
+                // Only the latest look counts: it's where the picture is now.
+                Message::Look { cue, .. } => {
+                    if let Some((_, list)) = self.live.iter_mut().find(|(c, _)| c == cue) {
+                        list.retain(|m| !matches!(m, Message::Look { .. }));
                         list.push(message.clone());
                     }
                 }

@@ -103,7 +103,7 @@ fn check(path: &Path, options: &[&str]) -> ExitCode {
                 cue.label()
             )),
             CueKind::Fade(f) if f.fades_picture() => unsupported.push(format!(
-                "{}: picture fades (opacity, position, scale, rotation)",
+                "{}: picture fades here (the desktop app runs them)",
                 cue.label()
             )),
             CueKind::Light { .. } => unsupported.push(format!("{}: lighting", cue.label())),

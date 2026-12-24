@@ -107,10 +107,19 @@ video's sound.
   device: it's nudged a little faster or slower, or jumps when far off.
   Expect it within a frame or two of the sound once going; a video takes a
   moment to start, which the window learns and allows for.
+- Fade cues move pictures: `opacity`, `position`, `scale` and `rotation`,
+  over the fade's `duration` with its `curve`. Fading a group moves every
+  picture and sound in it. In `relative` mode, opacity, position and
+  rotation are added and scale is multiplied. Opacity stays within 0-100.
+  A media cue's `fade_in` and `fade_out` take its picture up from black and
+  down to black, with the sound. A disarmed picture isn't seen.
+- The engine works out each picture's look, as it does each sound's levels,
+  so pausing, stopping and overlapping fades work the same for both. While
+  a picture moves, its look goes to the display windows every 20 ms, a
+  little ahead of time, and the windows draw the frames in between.
 - A stop all's fade fades pictures out with the sound.
 
-Not yet: fades of `opacity`, `position`, `scale` and `rotation` (they're
-listed before the show), `hold_last_frame` beyond what the engine does
+Not yet: `hold_last_frame` beyond what the engine does
 (the picture rests on its last frame until stopped), containers other than
 MP4/MOV for silent videos, frame-accurate sync, and preloading only what's
 coming (every picture is loaded when the show opens).

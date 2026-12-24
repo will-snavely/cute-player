@@ -34,9 +34,19 @@ interface Picture {
   rotation: number;
   start: number;
 }
+/** How a picture looks: its placement, as fades move it. */
+interface Look {
+  opacity: number;
+  x: number;
+  y: number;
+  scale_x: number;
+  scale_y: number;
+  rotation: number;
+}
 type Message =
   | { type: "setup"; stages: Stage[]; displays: Display[]; pictures: Picture[] }
-  | { type: "show"; cue: string; at: number; position: number; rate: number; order: number }
+  | { type: "show"; cue: string; at: number; position: number; rate: number; order: number; look: Look }
+  | { type: "look"; cue: string; at: number; look: Look }
   | { type: "pause"; cue: string; at: number; position: number }
   | { type: "resume"; cue: string; at: number; position: number; rate: number }
   | { type: "fade_out"; cue: string; at: number; duration: number }
@@ -93,6 +103,18 @@ interface Shown {
   error?: number;
   /** Just started: its first sync measures how long starting took. */
   fresh?: boolean;
+  /** Keyframes of its look, by time. It moves straight from one to the next,
+   *  except into a `jump` (a fresh start), and stays after the last. */
+  keys: Key[];
+  /** A stop all's fade to black, on top of its look. */
+  fade: { at: number; duration: number } | null;
+  /** The style last drawn, to skip redrawing what hasn't changed. */
+  drawn: string;
+}
+interface Key {
+  at: number;
+  look: Look;
+  jump?: boolean;
 }
 
 // A video takes a moment to get going after play(); start that far in to be
@@ -159,16 +181,73 @@ function setup(m: Extract<Message, { type: "setup" }>) {
     el.style.width = `${stage.width}px`;
     el.style.height = `${stage.height}px`;
     el.style.objectFit = FIT[picture.fit];
-    el.style.transform =
-      `translate(${picture.x}px, ${picture.y}px) rotate(${picture.rotation}deg) ` +
-      `scale(${picture.scale_x}, ${picture.scale_y})`;
-    el.style.opacity = String(picture.opacity);
     el.dataset.cue = picture.cue;
     stageEl.appendChild(el);
-    pictures.set(picture.cue, { picture, el, playing: false, rate: 1, timers: [] });
+    const shown: Shown = {
+      picture,
+      el,
+      playing: false,
+      rate: 1,
+      timers: [],
+      keys: [{ at: -Infinity, look: picture }],
+      fade: null,
+      drawn: "",
+    };
+    draw(shown, -Infinity);
+    pictures.set(picture.cue, shown);
   }
   layout();
 }
+
+// --- Looks: keyframes in, a frame drawn at a time ---------------------------
+function addKey(p: Shown, key: Key) {
+  let i = p.keys.length;
+  while (i > 0 && p.keys[i - 1].at > key.at) i--;
+  p.keys.splice(i, 0, key);
+}
+
+function lookAt(p: Shown, t: number): Look {
+  const keys = p.keys;
+  let i = 0;
+  while (i + 1 < keys.length && keys[i + 1].at <= t) i++;
+  if (i > 0) keys.splice(0, i); // passed: keep the one in force
+  const a = keys[0];
+  const b = keys[1];
+  if (!b || b.jump || t <= a.at) return a.look;
+  const k = (t - a.at) / (b.at - a.at);
+  const mix = (u: number, v: number) => u + (v - u) * k;
+  return {
+    opacity: mix(a.look.opacity, b.look.opacity),
+    x: mix(a.look.x, b.look.x),
+    y: mix(a.look.y, b.look.y),
+    scale_x: mix(a.look.scale_x, b.look.scale_x),
+    scale_y: mix(a.look.scale_y, b.look.scale_y),
+    rotation: mix(a.look.rotation, b.look.rotation),
+  };
+}
+
+function draw(p: Shown, t: number) {
+  const look = lookAt(p, t);
+  let opacity = look.opacity;
+  if (p.fade && t > p.fade.at) {
+    opacity *= p.fade.duration > 0 ? Math.max(0, 1 - (t - p.fade.at) / p.fade.duration) : 0;
+  }
+  const transform =
+    `translate(${look.x}px, ${look.y}px) rotate(${look.rotation}deg) ` +
+    `scale(${look.scale_x}, ${look.scale_y})`;
+  const style = `${opacity}|${transform}`;
+  if (style === p.drawn) return;
+  p.drawn = style;
+  p.el.style.opacity = String(opacity);
+  p.el.style.transform = transform;
+}
+
+function frame() {
+  const t = clock();
+  for (const p of pictures.values()) if (p.el.style.visibility === "visible") draw(p, t);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
 
 function problem(picture: Picture, el: HTMLVideoElement | HTMLImageElement) {
   const media = el instanceof HTMLVideoElement ? el.error?.message || "can't play it" : "can't show it";
@@ -237,14 +316,20 @@ function apply(m: Message) {
   const el = p.el;
   switch (m.type) {
     case "show":
+      // Its look is in force from `at`; what it looked like before doesn't
+      // drift into it.
+      addKey(p, { at: m.at, look: m.look, jump: true });
       when(p, m.at, (late) => {
-        el.style.transition = "";
-        el.style.opacity = String(p.picture.opacity);
+        p.fade = null;
         el.style.zIndex = String(p.picture.layer * 100000 + (m.order % 100000));
+        draw(p, clock());
         el.style.visibility = "visible";
         p.fresh = el instanceof HTMLVideoElement;
         play(p, m.position + (late + startLag) * m.rate, m.rate);
       });
+      break;
+    case "look":
+      addKey(p, { at: m.at, look: m.look });
       break;
     case "pause":
       when(p, m.at, () => {
@@ -259,18 +344,15 @@ function apply(m: Message) {
       when(p, m.at, (late) => play(p, m.position + (late + startLag) * m.rate, m.rate));
       break;
     case "fade_out":
-      when(p, m.at, (late) => {
-        const left = Math.max(0, m.duration - late);
-        el.style.transition = `opacity ${left}s linear`;
-        el.style.opacity = "0";
+      when(p, m.at, () => {
+        p.fade = { at: m.at, duration: m.duration };
       });
       break;
     case "hide":
       when(p, m.at, () => {
         p.playing = false;
+        p.fade = null;
         el.style.visibility = "hidden";
-        el.style.transition = "";
-        el.style.opacity = String(p.picture.opacity);
         if (el instanceof HTMLVideoElement) {
           el.pause();
           seek(el, p.picture.start);
