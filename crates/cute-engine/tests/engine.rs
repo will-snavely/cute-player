@@ -207,6 +207,24 @@ fn an_edited_show_plays_from_each_cue_s_next_start() {
 }
 
 #[test]
+fn a_fade_edited_to_another_target_fades_it_from_its_next_start() {
+    let show = "cute: 1\ncue_lists: [{id: main, cues: [
+       {type: audio, id: p, file: b.wav},
+       {type: audio, id: q, file: b.wav},
+       {type: fade, id: f, target: TARGET, level: -20, duration: 1, curve: linear}]}]";
+    let mut e = engine(&show.replace("TARGET", "p"), 10.0);
+    e.start("p").unwrap();
+    e.start("q").unwrap();
+    e.advance(1.0).unwrap();
+    e.update_show(load_str(&show.replace("TARGET", "q")).unwrap())
+        .unwrap();
+    e.start("f").unwrap();
+    e.advance(2.5).unwrap();
+    assert!(close(e.values("q").unwrap().level, -20.0), "q faded");
+    assert!(close(e.values("p").unwrap().level, 0.0), "p left as it was");
+}
+
+#[test]
 fn an_edit_that_moves_cues_or_changes_files_is_refused() {
     let mut e = engine(&EDITED.replace("LEVEL", "0").replace("DURATION", "2"), 10.0);
     let fewer =

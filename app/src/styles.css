@@ -395,7 +395,7 @@ tr.inspected td {
 .inspector {
   flex: 0 0 auto;
   max-height: 55%;
-  overflow: auto;
+  overflow: hidden auto;
   border-top: 1px solid var(--line);
   background: var(--panel);
   padding: 0.5rem 1rem 0.75rem;
@@ -502,6 +502,12 @@ tr.inspected td {
 .inspector table.sends tr.off td:nth-child(2) {
   opacity: 0.6;
 }
+.inspector-grid.fade-targets {
+  margin-top: 0.6rem;
+}
+.inspector-fade select {
+  max-width: 24rem;
+}
 .inspector .matrix table {
   width: auto;
 }
@@ -513,7 +519,15 @@ tr.inspected td {
   padding-right: 0.4rem;
   text-align: right;
 }
+.inspector-body > * {
+  min-width: 0;
+}
+.inspector td,
+.inspector th {
+  white-space: normal;
+}
 .matrix-buttons {
+  flex-wrap: wrap;
   display: flex;
   gap: 0.6rem;
   align-items: center;

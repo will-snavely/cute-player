@@ -260,6 +260,17 @@ export default function App() {
     return byId;
   }, [show]);
 
+  /** Cues a fade (or start, stop) can act on, in show order, named by list when there are several. */
+  const targets = useMemo(() => {
+    const all = show?.lists ?? [];
+    return all.flatMap((l) =>
+      l.cues.map((c) => ({
+        id: c.id,
+        label: `${all.length > 1 ? `${l.name || l.id}: ` : ""}${"  ".repeat(c.depth)}${label(c, c.id)}`,
+      })),
+    );
+  }, [show]);
+
   useEffect(() => {
     const off = [
       onStatus(setStatus),
@@ -1092,6 +1103,7 @@ export default function App() {
                 onEdit={editCue}
                 onProblem={notify}
                 targetLabel={(id) => label(cues.get(id), id)}
+                targets={targets}
               />
             )}
             </div>

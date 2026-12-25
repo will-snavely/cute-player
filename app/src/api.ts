@@ -83,6 +83,29 @@ export interface CueDetail {
   target: string | null;
   /** For cues with sound (audio, video). */
   sound: SoundDetail | null;
+  fade: FadeDetail | null;
+}
+
+/** A fade cue's fields; a target that's null isn't faded. */
+export interface FadeDetail {
+  duration: number;
+  curve: "s_curve" | "linear";
+  /** By these values (levels added, scale multiplied), not to them. */
+  relative: boolean;
+  level: Level | null;
+  rate: number | null;
+  opacity: number | null;
+  position: [number, number] | null;
+  scale: [number, number] | null;
+  rotation: number | null;
+  stop_target_when_done: boolean;
+  /** The sends it fades, in order. */
+  sends: (Send & { output: string })[];
+  outputs: OutputDetail[];
+  /** The target's file channels, when known. */
+  file_channels: number | null;
+  target_sound: boolean;
+  target_picture: boolean;
 }
 
 export interface SoundDetail {

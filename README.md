@@ -201,7 +201,11 @@ Open a show (or drop it on the window), and run it:
   `-inf`), and its matrix, a grid of output channels by file channels
   (blank sends nothing), starting from the default. A cue with no sends plays
   to the first output, so the last send can't be turned off: set it to
-  `-inf` to silence it. Fields keep a change on Enter or when you leave them
+  `-inf` to silence it. For a fade: its target (any cue), duration, curve,
+  mode (to the values, or by them), stopping the target when done, and what
+  it fades: level, rate, the sends (each one's level, and its matrix
+  crosspoints, the same grid), and for pictures opacity, position, scale
+  and rotation. A blank one isn't faded. Fields keep a change on Enter or when you leave them
   (Ctrl+Enter in notes). Which cues there are and their files aren't edited
   here. A running cue plays on as it
   started; an edit applies from the cue's next start. Edits can be undone

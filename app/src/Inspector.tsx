@@ -103,6 +103,7 @@ export function Inspector({
   onEdit,
   onProblem,
   targetLabel,
+  targets,
 }: {
   detail: CueDetail;
   locked: boolean;
@@ -110,6 +111,8 @@ export function Inspector({
   onEdit: (edit: EditRequest) => Promise<boolean>;
   onProblem: (text: string) => void;
   targetLabel: (id: string) => string;
+  /** Cues a fade can act on: id and label, in show order. */
+  targets: { id: string; label: string }[];
 }) {
   const field = (path: string[], value: unknown) => onEdit({ kind: "field", cue: detail.id, path, value });
   const title = [detail.number, detail.name].filter(Boolean).join("  ") || `${detail.kind} cue`;
@@ -217,7 +220,16 @@ export function Inspector({
       {detail.sound && (
         <Sound detail={detail} locked={locked} onEdit={onEdit} onProblem={onProblem} field={field} />
       )}
-      {detail.kind === "fade" && <p className="muted small">Fade fields (targets, duration, curve) come next.</p>}
+      {detail.fade && (
+        <Fade
+          detail={detail}
+          locked={locked}
+          targets={targets}
+          onEdit={onEdit}
+          onProblem={onProblem}
+          field={field}
+        />
+      )}
       </div>
     </section>
   );
@@ -237,20 +249,6 @@ function Sound({
   field: (path: string[], value: unknown) => Promise<boolean>;
 }) {
   const sound = detail.sound!;
-  const outputs = sound.outputs;
-  // No sends written: it plays to the first output, at 0 dB, default matrix.
-  const implicit = sound.sends.length === 0;
-  const sends: Named[] =
-    implicit && outputs.length > 0 ? [{ output: outputs[0].id, level: 0, matrix: null }] : sound.sends;
-  const [open, setOpen] = useState<string | null>(null);
-  useEffect(() => setOpen(null), [detail.id]);
-
-  const setSends = (next: Named[]) => onEdit({ kind: "sends", cue: detail.id, sends: next });
-  const change = (output: string, f: (s: Named) => Named) =>
-    setSends(sends.map((s) => (s.output === output ? f(s) : s)));
-  const toggle = (o: OutputDetail, on: boolean) =>
-    on ? setSends([...sends, { output: o.id, level: 0, matrix: null }]) : setSends(sends.filter((s) => s.output !== o.id));
-
   return (
     <div className="inspector-sound">
       <div className="inspector-grid">
@@ -276,20 +274,298 @@ function Sound({
           {sound.file_channels ? `${sound.file_channels}-channel file` : "file channels unknown"}
         </span>
       </div>
+      <SendsTable
+        cue={detail.id}
+        written={sound.sends}
+        outputs={sound.outputs}
+        fileChannels={sound.file_channels}
+        locked={locked}
+        fading={false}
+        onEdit={onEdit}
+        onProblem={onProblem}
+      />
+    </div>
+  );
+}
 
+/** A number as typed; "" is null (not set); undefined: not a number. */
+function parseNumber(text: string): number | null | undefined {
+  const t = text.trim();
+  if (t === "") return null;
+  const n = Number(t);
+  return Number.isFinite(n) ? n : undefined;
+}
+
+/** "x, y" (or one number, when `one` allows it) as typed; "" is null. */
+function parsePair(text: string, one: boolean): { x: number; y: number } | number | null | undefined {
+  const t = text.trim();
+  if (t === "") return null;
+  const parts = t.split(/[\s,]+/).filter(Boolean).map(Number);
+  if (parts.some((n) => !Number.isFinite(n))) return undefined;
+  if (parts.length === 1 && one) return parts[0];
+  if (parts.length === 2) return { x: parts[0], y: parts[1] };
+  return undefined;
+}
+
+function pairText(p: [number, number] | null): string {
+  if (!p) return "";
+  return p[0] === p[1] ? String(p[0]) : `${p[0]}, ${p[1]}`;
+}
+
+/** A fade's fields: its target, how it moves, and what it moves the target to. */
+function Fade({
+  detail,
+  locked,
+  targets,
+  onEdit,
+  onProblem,
+  field,
+}: {
+  detail: CueDetail;
+  locked: boolean;
+  targets: { id: string; label: string }[];
+  onEdit: (edit: EditRequest) => Promise<boolean>;
+  onProblem: (text: string) => void;
+  field: (path: string[], value: unknown) => Promise<boolean>;
+}) {
+  const fade = detail.fade!;
+  const choices = targets.filter((t) => t.id !== detail.id);
+  const known = choices.some((t) => t.id === detail.target);
+  /** A field holding a number, or nothing ("" removes it: not faded). */
+  const numberField = (label: string, key: string, value: number | null, title: string, extra = "") => (
+    <label>
+      <span>{label}</span>
+      <Field
+        label={label}
+        value={value === null ? "" : String(value)}
+        disabled={locked}
+        className="short"
+        placeholder="—"
+        title={title}
+        onCommit={(t) => {
+          const n = parseNumber(t);
+          if (n === undefined) {
+            onProblem(`“${t}” isn't a number${extra}`);
+            return false;
+          }
+          return field([key], n);
+        }}
+      />
+    </label>
+  );
+  const showSound = fade.target_sound || fade.level !== null || fade.sends.length > 0 || fade.rate !== null;
+  const showPicture =
+    fade.target_picture ||
+    fade.opacity !== null ||
+    fade.position !== null ||
+    fade.scale !== null ||
+    fade.rotation !== null;
+  return (
+    <div className="inspector-fade">
+      <div className="inspector-grid">
+        <label className="wide">
+          <span>Target</span>
+          <select
+            value={detail.target ?? ""}
+            disabled={locked}
+            aria-label="Target"
+            onChange={(e) => void field(["target"], e.target.value)}
+          >
+            {!known && <option value={detail.target ?? ""}>{detail.target ?? "(none)"} (not in the show)</option>}
+            {choices.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          <span>Duration</span>
+          <Field
+            label="Duration"
+            value={String(Math.round(fade.duration * 1000) / 1000)}
+            disabled={locked}
+            className="short"
+            title="Seconds, or 500ms, 1:23.5 (blank: 5 s)"
+            onCommit={(t) => field(["duration"], durationValue(t))}
+          />
+        </label>
+        <label>
+          <span>Curve</span>
+          <select
+            value={fade.curve}
+            disabled={locked}
+            aria-label="Curve"
+            onChange={(e) => void field(["curve"], e.target.value === "s_curve" ? null : e.target.value)}
+          >
+            <option value="s_curve">S-curve</option>
+            <option value="linear">Linear</option>
+          </select>
+        </label>
+        <label>
+          <span>Mode</span>
+          <select
+            value={fade.relative ? "relative" : "absolute"}
+            disabled={locked}
+            aria-label="Mode"
+            title="Absolute: to these values. Relative: by them (levels added, scale multiplied)."
+            onChange={(e) => void field(["mode"], e.target.value === "relative" ? "relative" : null)}
+          >
+            <option value="absolute">To (absolute)</option>
+            <option value="relative">By (relative)</option>
+          </select>
+        </label>
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={fade.stop_target_when_done}
+            disabled={locked}
+            aria-label="Stop the target when done"
+            onChange={(e) => void field(["stop_target_when_done"], e.target.checked ? true : null)}
+          />
+          <span>Stop the target when done</span>
+        </label>
+      </div>
+
+      {showSound && (
+        <>
+          <div className="inspector-grid fade-targets">
+            <label>
+              <span>Level</span>
+              <Field
+                label="Fade level"
+                value={fade.level === null ? "" : levelText(fade.level)}
+                disabled={locked}
+                className="short"
+                placeholder="—"
+                title="dB, or -inf to fade out; blank: the level isn't faded"
+                onCommit={(t) => {
+                  const l = parseLevel(t);
+                  if (l === undefined) {
+                    onProblem(`“${t}” isn't a level: dB, -inf, or blank`);
+                    return false;
+                  }
+                  return field(["level"], l);
+                }}
+              />
+            </label>
+            {numberField("Rate", "rate", fade.rate, "Playback speed, 1 is normal; blank: not faded", " (1 is normal speed)")}
+            <span className="muted small">Blank: not faded.</span>
+          </div>
+          <SendsTable
+            cue={detail.id}
+            written={fade.sends}
+            outputs={fade.outputs}
+            fileChannels={fade.file_channels}
+            locked={locked}
+            fading
+            onEdit={onEdit}
+            onProblem={onProblem}
+          />
+        </>
+      )}
+
+      {showPicture && (
+        <div className="inspector-grid fade-targets">
+          {numberField("Opacity", "opacity", fade.opacity, "0-100; blank: not faded")}
+          {numberField("Rotation", "rotation", fade.rotation, "Degrees clockwise; blank: not faded")}
+          <label>
+            <span>Position</span>
+            <Field
+              label="Position"
+              value={pairText(fade.position)}
+              disabled={locked}
+              className="short"
+              placeholder="—"
+              title="x, y in pixels from the stage's center; blank: not faded"
+              onCommit={(t) => {
+                const p = parsePair(t, false);
+                if (p === undefined) {
+                  onProblem(`“${t}” isn't a position: x, y`);
+                  return false;
+                }
+                return field(["position"], p);
+              }}
+            />
+          </label>
+          <label>
+            <span>Scale</span>
+            <Field
+              label="Scale"
+              value={pairText(fade.scale)}
+              disabled={locked}
+              className="short"
+              placeholder="—"
+              title="One number, or x, y (1 is its size); blank: not faded"
+              onCommit={(t) => {
+                const s = parsePair(t, true);
+                if (s === undefined) {
+                  onProblem(`“${t}” isn't a scale: a number, or x, y`);
+                  return false;
+                }
+                return field(["scale"], s);
+              }}
+            />
+          </label>
+        </div>
+      )}
+      {!showSound && !showPicture && <p className="muted small">Its target has nothing to fade.</p>}
+    </div>
+  );
+}
+
+/**
+ * A cue's sends: which outputs, each level, each matrix. For a sound cue,
+ * none written means the first output; for a fade, the sends it moves (none:
+ * it moves no send).
+ */
+function SendsTable({
+  cue,
+  written,
+  outputs,
+  fileChannels,
+  locked,
+  fading,
+  onEdit,
+  onProblem,
+}: {
+  cue: string;
+  written: Named[];
+  outputs: OutputDetail[];
+  fileChannels: number | null;
+  locked: boolean;
+  fading: boolean;
+  onEdit: (edit: EditRequest) => Promise<boolean>;
+  onProblem: (text: string) => void;
+}) {
+  // A sound cue with no sends written plays to the first output, at 0 dB, default matrix.
+  const implicit = !fading && written.length === 0;
+  const sends: Named[] =
+    implicit && outputs.length > 0 ? [{ output: outputs[0].id, level: 0, matrix: null }] : written;
+  const [open, setOpen] = useState<string | null>(null);
+  useEffect(() => setOpen(null), [cue]);
+
+  const setSends = (next: Named[]) => onEdit({ kind: "sends", cue, sends: next });
+  const change = (output: string, f: (s: Named) => Named) =>
+    setSends(sends.map((s) => (s.output === output ? f(s) : s)));
+  const toggle = (o: OutputDetail, on: boolean) =>
+    on ? setSends([...sends, { output: o.id, level: 0, matrix: null }]) : setSends(sends.filter((s) => s.output !== o.id));
+
+  return (
+    <>
       <table className="sends">
         <thead>
           <tr>
             <th />
-            <th>Output</th>
-            <th>Send</th>
+            <th>{fading ? "Fades the send to" : "Output"}</th>
+            <th>{fading ? "Level" : "Send"}</th>
             <th>Matrix</th>
           </tr>
         </thead>
         <tbody>
           {outputs.map((o) => {
             const send = sends.find((s) => s.output === o.id);
-            const last = !!send && sends.length === 1;
+            const last = !fading && !!send && sends.length === 1;
             return (
               <SendRow
                 key={o.id}
@@ -298,8 +574,9 @@ function Sound({
                 byDefault={implicit && !!send}
                 locked={locked}
                 last={last}
+                fading={fading}
                 open={open === o.id}
-                fileChannels={sound.file_channels}
+                fileChannels={fileChannels}
                 onOpen={() => setOpen(open === o.id ? null : o.id)}
                 onToggle={(on) => toggle(o, on)}
                 onLevel={(level) => change(o.id, (s) => ({ ...s, level }))}
@@ -310,7 +587,7 @@ function Sound({
           })}
         </tbody>
       </table>
-      {!implicit && (
+      {!implicit && !fading && (
         <button
           className="quiet small"
           disabled={locked}
@@ -320,7 +597,7 @@ function Sound({
           Back to the default output
         </button>
       )}
-    </div>
+    </>
   );
 }
 
@@ -330,6 +607,7 @@ function SendRow({
   byDefault,
   locked,
   last,
+  fading,
   open,
   fileChannels,
   onOpen,
@@ -343,6 +621,7 @@ function SendRow({
   byDefault: boolean;
   locked: boolean;
   last: boolean;
+  fading: boolean;
   open: boolean;
   fileChannels: number | null;
   onOpen: () => void;
@@ -360,7 +639,7 @@ function SendRow({
             type="checkbox"
             checked={!!send}
             disabled={locked || last}
-            aria-label={`Send to ${output.id}`}
+            aria-label={fading ? `Fade the send to ${output.id}` : `Send to ${output.id}`}
             title={last ? "A cue with no sends plays to the first output: to silence it, set the send to -inf" : undefined}
             onChange={(e) => onToggle(e.target.checked)}
           />
@@ -392,7 +671,8 @@ function SendRow({
         <td>
           {send && (
             <button className="quiet small" onClick={onOpen} aria-expanded={open}>
-              {send.matrix ? "Custom" : "Default"} {open ? "▴" : "▾"}
+              {fading ? (send.matrix ? "Fades" : "Left as it is") : send.matrix ? "Custom" : "Default"}{" "}
+              {open ? "▴" : "▾"}
             </button>
           )}
         </td>
@@ -406,6 +686,7 @@ function SendRow({
               matrix={send.matrix}
               fileChannels={fileChannels}
               locked={locked}
+              fading={fading}
               onMatrix={onMatrix}
               onProblem={onProblem}
             />
@@ -416,12 +697,14 @@ function SendRow({
   );
 }
 
-/** Rows: the output's channels; columns: the file's. A blank cell sends nothing. */
+/** Rows: the output's channels; columns: the file's. A blank cell sends
+ *  nothing (in a fade: that crosspoint isn't faded). */
 function MatrixGrid({
   output,
   matrix,
   fileChannels,
   locked,
+  fading,
   onMatrix,
   onProblem,
 }: {
@@ -429,6 +712,7 @@ function MatrixGrid({
   matrix: Matrix | null;
   fileChannels: number | null;
   locked: boolean;
+  fading: boolean;
   onMatrix: (matrix: Matrix | null) => Promise<boolean>;
   onProblem: (text: string) => void;
 }) {
@@ -492,7 +776,7 @@ function MatrixGrid({
       <div className="matrix-buttons">
         {matrix ? (
           <button className="quiet small" disabled={locked} onClick={() => onMatrix(null)}>
-            Use the default matrix
+            {fading ? "Leave the matrix as it is" : "Use the default matrix"}
           </button>
         ) : (
           <button
@@ -502,10 +786,22 @@ function MatrixGrid({
               onMatrix(output.default_matrix ?? output.channels.map((o, i): [string, [number, Level][]] => [o, [[Math.min(i + 1, columns), 0]]]))
             }
           >
-            Customize
+            {fading ? "Fade the matrix too" : "Customize"}
           </button>
         )}
-        {!matrix && <span className="muted small">The default: {output.default_matrix ? "shown above" : "the file's channels in order"}.</span>}
+        {fading ? (
+          <span className="muted small">
+            {matrix
+              ? "Each crosspoint fades to its level; a blank one is left as it is."
+              : "The fade leaves the matrix as it is (the grid shows the default, to start from)."}
+          </span>
+        ) : (
+          !matrix && (
+            <span className="muted small">
+              The default: {output.default_matrix ? "shown above" : "the file's channels in order"}.
+            </span>
+          )
+        )}
       </div>
     </div>
   );

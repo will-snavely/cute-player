@@ -149,6 +149,35 @@ pub struct CueDetail {
     pub target: Option<String>,
     /// For cues with sound (audio, video).
     pub sound: Option<SoundDetail>,
+    pub fade: Option<FadeDetail>,
+}
+
+/// A fade cue's fields: how it moves, and what it moves its target to
+/// (None: that isn't faded).
+#[derive(Serialize)]
+pub struct FadeDetail {
+    pub duration: f64,
+    /// "s_curve" or "linear".
+    pub curve: &'static str,
+    /// To these values (false), or by them (true: levels added, scale multiplied).
+    pub relative: bool,
+    pub level: Option<Db>,
+    pub rate: Option<f64>,
+    pub opacity: Option<f64>,
+    pub position: Option<(f64, f64)>,
+    pub scale: Option<(f64, f64)>,
+    pub rotation: Option<f64>,
+    pub stop_target_when_done: bool,
+    /// The sends it fades, in order.
+    pub sends: Vec<SendDetail>,
+    /// Every output of the show (default matrices for the target's file).
+    pub outputs: Vec<OutputDetail>,
+    /// The target's file channels, when it's a sound cue and they're known.
+    pub file_channels: Option<u32>,
+    /// What the target has: sound (audio, video, a group), pictures (video,
+    /// image, a group).
+    pub target_sound: bool,
+    pub target_picture: bool,
 }
 
 #[derive(Serialize)]
@@ -202,36 +231,74 @@ pub fn detail(doc: &Document, media: &LoadedMedia, id: &str) -> Result<CueDetail
         }
         _ => None,
     };
-    let sound = cue.playback().map(|p| {
-        let file_channels = media
+    let channels_of = |c: &show::Cue| {
+        let p = c.playback()?;
+        media
             .clips
-            .get(&cue.id)
-            .map(|c| c.channels)
-            .or(p.file_channels);
+            .get(&c.id)
+            .map(|clip| clip.channels)
+            .or(p.file_channels)
+    };
+    let outputs_for = |file_channels: Option<u32>| -> Vec<OutputDetail> {
+        show.audio
+            .outputs
+            .iter()
+            .map(|o| OutputDetail {
+                id: o.id.clone(),
+                name: o.name.clone(),
+                channels: o.channels.clone(),
+                default_matrix: file_channels
+                    .map(|n| matrix_view(&show::default_matrix(n, &o.channels))),
+            })
+            .collect()
+    };
+    let sends_view = |sends: &[(String, show::Send)]| -> Vec<SendDetail> {
+        sends
+            .iter()
+            .map(|(output, send)| SendDetail {
+                output: output.clone(),
+                level: Db(send.level.unwrap_or(0.0)),
+                matrix: send.matrix.as_ref().map(matrix_view),
+            })
+            .collect()
+    };
+    let fade = match &cue.kind {
+        CueKind::Fade(f) => {
+            let target = show.find(&f.target);
+            let file_channels = target.and_then(channels_of);
+            let is_group = matches!(target.map(|t| &t.kind), Some(CueKind::Group { .. }));
+            let has =
+                |want: fn(&CueKind) -> bool| target.is_some_and(|t| is_group || want(&t.kind));
+            Some(FadeDetail {
+                duration: f.duration,
+                curve: match f.curve {
+                    show::FadeCurve::SCurve => "s_curve",
+                    show::FadeCurve::Linear => "linear",
+                },
+                relative: f.relative,
+                level: f.level.map(Db),
+                rate: f.rate,
+                opacity: f.opacity,
+                position: f.position,
+                scale: f.scale,
+                rotation: f.rotation,
+                stop_target_when_done: f.stop_target_when_done,
+                sends: sends_view(&f.outputs),
+                outputs: outputs_for(file_channels),
+                file_channels,
+                target_sound: has(|k| matches!(k, CueKind::Audio(_) | CueKind::Video { .. })),
+                target_picture: has(|k| matches!(k, CueKind::Video { .. } | CueKind::Image { .. })),
+            })
+        }
+        _ => None,
+    };
+    let sound = cue.playback().map(|p| {
+        let file_channels = channels_of(cue);
         SoundDetail {
             level: Db(p.level),
             file_channels,
-            sends: p
-                .outputs
-                .iter()
-                .map(|(output, send)| SendDetail {
-                    output: output.clone(),
-                    level: Db(send.level.unwrap_or(0.0)),
-                    matrix: send.matrix.as_ref().map(matrix_view),
-                })
-                .collect(),
-            outputs: show
-                .audio
-                .outputs
-                .iter()
-                .map(|o| OutputDetail {
-                    id: o.id.clone(),
-                    name: o.name.clone(),
-                    channels: o.channels.clone(),
-                    default_matrix: file_channels
-                        .map(|n| matrix_view(&show::default_matrix(n, &o.channels))),
-                })
-                .collect(),
+            sends: sends_view(&p.outputs),
+            outputs: outputs_for(file_channels),
         }
     });
     Ok(CueDetail {
@@ -250,5 +317,6 @@ pub fn detail(doc: &Document, media: &LoadedMedia, id: &str) -> Result<CueDetail
         },
         target,
         sound,
+        fade,
     })
 }
