@@ -96,6 +96,20 @@ function Field({
   );
 }
 
+type TabId = "basics" | "fade" | "time" | "levels" | "geometry" | "script";
+
+/** The inspector's tabs for a cue, in QLab's order: only those it has. */
+export function tabsFor(d: CueDetail): [TabId, string][] {
+  const fade = d.fade ? fadeShows(d.fade) : null;
+  const tabs: [TabId, string][] = [["basics", "Basics"]];
+  if (d.fade) tabs.push(["fade", "Fade"]);
+  if (d.media) tabs.push(["time", d.playback ? "Time & Loops" : "Time"]);
+  if (d.sound || fade?.sound) tabs.push(["levels", "Audio Levels"]);
+  if (d.picture || fade?.picture) tabs.push(["geometry", "Geometry"]);
+  if (d.code !== null) tabs.push(["script", "Script"]);
+  return tabs;
+}
+
 export function Inspector({
   detail,
   locked,
@@ -116,6 +130,10 @@ export function Inspector({
 }) {
   const field = (path: string[], value: unknown) => onEdit({ kind: "field", cue: detail.id, path, value });
   const title = [detail.number, detail.name].filter(Boolean).join("  ") || `${detail.kind} cue`;
+  const tabs = tabsFor(detail);
+  // The tab chosen stays chosen from cue to cue, where the cue has it (as QLab does).
+  const [tab, setTab] = useState<TabId>("basics");
+  const active = tabs.some(([id]) => id === tab) ? tab : "basics";
   return (
     <section className={locked ? "inspector locked" : "inspector"} aria-label="Inspector">
       <header className="inspector-head">
@@ -134,116 +152,153 @@ export function Inspector({
         )}
       </header>
 
-      <div className="inspector-body">
-      <div className="inspector-grid">
-        <label>
-          <span>Number</span>
-          <Field
-            label="Number"
-            value={detail.number}
-            disabled={locked}
-            className="short"
-            onCommit={(t) => field(["number"], t.trim() === "" ? null : t.trim())}
-          />
-        </label>
-        <label className="wide">
-          <span>Name</span>
-          <Field
-            label="Name"
-            value={detail.name}
-            disabled={locked}
-            onCommit={(t) => field(["name"], t.trim() === "" ? null : t)}
-          />
-        </label>
-        <label>
-          <span>Pre-wait</span>
-          <Field
-            label="Pre-wait"
-            value={secondsText(detail.pre_wait)}
-            disabled={locked}
-            className="short"
-            placeholder="0"
-            title="Seconds, or 500ms, 1:23.5"
-            onCommit={(t) => field(["pre_wait"], durationValue(t))}
-          />
-        </label>
-        <label>
-          <span>Post-wait</span>
-          <Field
-            label="Post-wait"
-            value={secondsText(detail.post_wait)}
-            disabled={locked}
-            className="short"
-            placeholder="0"
-            title="Seconds, or 500ms, 1:23.5"
-            onCommit={(t) => field(["post_wait"], durationValue(t))}
-          />
-        </label>
-        <label>
-          <span>Continue</span>
-          <select
-            value={detail.continue}
-            disabled={locked}
-            aria-label="Continue"
-            onChange={(e) => {
-              const v = e.target.value as Continue;
-              field(["continue"], v === "none" ? null : v);
-            }}
+      <div className="inspector-tabs" role="tablist" aria-label="Inspector tabs">
+        {tabs.map(([id, label]) => (
+          <button
+            key={id}
+            role="tab"
+            aria-selected={id === active}
+            className={id === active ? "inspector-tab active" : "inspector-tab"}
+            onMouseDown={(e) => e.preventDefault()} // keep focus off: Space stays GO
+            onClick={() => setTab(id)}
           >
-            <option value="none">None</option>
-            <option value="auto_continue">Auto-continue</option>
-            <option value="auto_follow">Auto-follow</option>
-          </select>
-        </label>
-        <label className="check">
-          <input
-            type="checkbox"
-            checked={detail.armed}
-            disabled={locked}
-            onChange={(e) => field(["armed"], e.target.checked ? null : false)}
-          />
-          <span>Armed</span>
-        </label>
-        <label className="full">
-          <span>Notes</span>
-          <Field
-            label="Notes"
-            value={detail.notes}
-            disabled={locked}
-            multiline
-            title="Ctrl+Enter or click away to keep"
-            onCommit={(t) => field(["notes"], t.trim() === "" ? null : t)}
-          />
-        </label>
+            {label}
+          </button>
+        ))}
       </div>
 
-      {(detail.wait !== null || detail.group_mode !== null) && (
-        <WaitAndGroup detail={detail} locked={locked} field={field} />
-      )}
-      {detail.media && <Playback detail={detail} locked={locked} onProblem={onProblem} field={field} />}
-      {detail.sound && (
-        <Sound detail={detail} locked={locked} onEdit={onEdit} onProblem={onProblem} field={field} />
-      )}
-      {detail.picture && <Picture detail={detail} locked={locked} onProblem={onProblem} field={field} />}
-      {detail.fade && (
-        <Fade
-          detail={detail}
-          locked={locked}
-          targets={targets}
-          onEdit={onEdit}
-          onProblem={onProblem}
-          field={field}
-        />
-      )}
-      {detail.code !== null && (
-        <div className="inspector-script">
-          <div className="inspector-subhead">Script (Luau)</div>
-          <pre className="script-code" aria-label="Script">
-            {detail.code || "(empty)"}
-          </pre>
-          <div className="muted">Read-only here: edit scripts in cute's editor.</div>
-        </div>
-      )}
+      <div className="inspector-body" role="tabpanel">
+        {active === "basics" && (
+          <>
+            <div className="inspector-grid">
+              <label>
+                <span>Number</span>
+                <Field
+                  label="Number"
+                  value={detail.number}
+                  disabled={locked}
+                  className="short"
+                  onCommit={(t) => field(["number"], t.trim() === "" ? null : t.trim())}
+                />
+              </label>
+              <label className="wide">
+                <span>Name</span>
+                <Field
+                  label="Name"
+                  value={detail.name}
+                  disabled={locked}
+                  onCommit={(t) => field(["name"], t.trim() === "" ? null : t)}
+                />
+              </label>
+              {detail.target !== null && (
+                <TargetField detail={detail} locked={locked} targets={targets} field={field} />
+              )}
+              <label>
+                <span>Pre-wait</span>
+                <Field
+                  label="Pre-wait"
+                  value={secondsText(detail.pre_wait)}
+                  disabled={locked}
+                  className="short"
+                  placeholder="0"
+                  title="Seconds, or 500ms, 1:23.5"
+                  onCommit={(t) => field(["pre_wait"], durationValue(t))}
+                />
+              </label>
+              <label>
+                <span>Post-wait</span>
+                <Field
+                  label="Post-wait"
+                  value={secondsText(detail.post_wait)}
+                  disabled={locked}
+                  className="short"
+                  placeholder="0"
+                  title="Seconds, or 500ms, 1:23.5"
+                  onCommit={(t) => field(["post_wait"], durationValue(t))}
+                />
+              </label>
+              <label>
+                <span>Continue</span>
+                <select
+                  value={detail.continue}
+                  disabled={locked}
+                  aria-label="Continue"
+                  onChange={(e) => {
+                    const v = e.target.value as Continue;
+                    field(["continue"], v === "none" ? null : v);
+                  }}
+                >
+                  <option value="none">None</option>
+                  <option value="auto_continue">Auto-continue</option>
+                  <option value="auto_follow">Auto-follow</option>
+                </select>
+              </label>
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={detail.armed}
+                  disabled={locked}
+                  onChange={(e) => field(["armed"], e.target.checked ? null : false)}
+                />
+                <span>Armed</span>
+              </label>
+            </div>
+            {detail.media && (
+              <div className="inspector-file" title="The file isn't changed here">
+                <span className="muted">File</span> {detail.media.file ?? "(a source, not a file)"}
+                {detail.playback?.length != null && (
+                  <span className="muted"> · {lengthText(detail.playback.length)}</span>
+                )}
+                {detail.sound && (
+                  <span className="muted">
+                    {" · "}
+                    {detail.sound.file_channels ? `${detail.sound.file_channels} channels` : "channels unknown"}
+                  </span>
+                )}
+              </div>
+            )}
+            {(detail.wait !== null || detail.group_mode !== null) && (
+              <WaitAndGroup detail={detail} locked={locked} field={field} />
+            )}
+            <div className="inspector-grid">
+              <label className="full">
+                <span>Notes</span>
+                <Field
+                  label="Notes"
+                  value={detail.notes}
+                  disabled={locked}
+                  multiline
+                  title="Ctrl+Enter or click away to keep"
+                  onCommit={(t) => field(["notes"], t.trim() === "" ? null : t)}
+                />
+              </label>
+            </div>
+          </>
+        )}
+        {active === "fade" && (
+          <Fade detail={detail} part="timing" locked={locked} onEdit={onEdit} onProblem={onProblem} field={field} />
+        )}
+        {active === "time" && <Playback detail={detail} locked={locked} onProblem={onProblem} field={field} />}
+        {active === "levels" &&
+          (detail.fade ? (
+            <Fade detail={detail} part="sound" locked={locked} onEdit={onEdit} onProblem={onProblem} field={field} />
+          ) : (
+            <Sound detail={detail} locked={locked} onEdit={onEdit} onProblem={onProblem} field={field} />
+          ))}
+        {active === "geometry" &&
+          (detail.fade ? (
+            <Fade detail={detail} part="picture" locked={locked} onEdit={onEdit} onProblem={onProblem} field={field} />
+          ) : (
+            <Picture detail={detail} locked={locked} onProblem={onProblem} field={field} />
+          ))}
+        {active === "script" && (
+          <div className="inspector-script">
+            <pre className="script-code" aria-label="Script">
+              {detail.code || "(empty)"}
+            </pre>
+            <div className="muted">Luau. Read-only here: edit scripts in cute's editor.</div>
+          </div>
+        )}
       </div>
     </section>
   );
@@ -430,17 +485,14 @@ function Playback({
 }) {
   const media = detail.media!;
   const p = detail.playback;
+  const pic = detail.picture;
   const timing = "Seconds, or 500ms, 1:23.5";
   return (
     <div className="inspector-playback">
-      <div className="inspector-subhead">
-        Playback
-        <span className="muted small file-name" title="The file isn't changed here">
-          {media.file ?? "(a source, not a file)"}
-          {p?.length != null ? ` · ${lengthText(p.length)}` : ""}
-        </span>
-      </div>
       <div className="inspector-grid">
+        {detail.kind === "image" &&
+          pic &&
+          durationField("Duration", "duration", pic.duration, locked, field, "Seconds it shows; blank: until stopped", "until stopped")}
         {p && (
           <>
             {durationField("Start", "start", p.start, locked, field, `${timing}: into the file`)}
@@ -494,6 +546,17 @@ function Playback({
             </label>
           </>
         )}
+        {detail.kind === "video" && pic && (
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={pic.hold_last_frame}
+              disabled={locked}
+              onChange={(e) => void field(["hold_last_frame"], e.target.checked ? true : null)}
+            />
+            <span>Hold the last frame</span>
+          </label>
+        )}
       </div>
     </div>
   );
@@ -523,7 +586,6 @@ function Picture({
   const known = pic.stage === null || pic.stages.some((s) => s.id === pic.stage);
   return (
     <div className="inspector-picture">
-      <div className="inspector-subhead">Picture</div>
       <div className="inspector-grid">
         {pic.stages.length > 0 && (
           <label className="wide">
@@ -600,19 +662,6 @@ function Picture({
         </label>
         {numberInput("Rotation", "rotation", pic.rotation, 0, locked, field, onProblem, "Degrees clockwise")}
         {numberInput("Layer", "layer", pic.layer, null, locked, field, onProblem, "0-1000, higher on top; blank: the player's choice")}
-        {detail.kind === "image" &&
-          durationField("Duration", "duration", pic.duration, locked, field, "Seconds it shows; blank: until stopped", "until stopped")}
-        {detail.kind === "video" && (
-          <label className="check">
-            <input
-              type="checkbox"
-              checked={pic.hold_last_frame}
-              disabled={locked}
-              onChange={(e) => void field(["hold_last_frame"], e.target.checked ? true : null)}
-            />
-            <span>Hold the last frame</span>
-          </label>
-        )}
       </div>
     </div>
   );
@@ -642,25 +691,71 @@ function pairText(p: [number, number] | null): string {
   return p[0] === p[1] ? String(p[0]) : `${p[0]}, ${p[1]}`;
 }
 
-/** A fade's fields: its target, how it moves, and what it moves the target to. */
-function Fade({
+/** What a fade can move on its target: sound, pictures (or both, for a group). */
+function fadeShows(fade: NonNullable<CueDetail["fade"]>): { sound: boolean; picture: boolean } {
+  return {
+    sound: fade.target_sound || fade.level !== null || fade.sends.length > 0 || fade.rate !== null,
+    picture:
+      fade.target_picture ||
+      fade.opacity !== null ||
+      fade.position !== null ||
+      fade.scale !== null ||
+      fade.rotation !== null,
+  };
+}
+
+/** The cue a fade, start, stop or pause acts on. */
+function TargetField({
   detail,
   locked,
   targets,
-  onEdit,
-  onProblem,
   field,
 }: {
   detail: CueDetail;
   locked: boolean;
   targets: { id: string; label: string }[];
+  field: FieldEdit;
+}) {
+  const choices = targets.filter((t) => t.id !== detail.id);
+  const known = choices.some((t) => t.id === detail.target);
+  return (
+    <label className="wide">
+      <span>Target</span>
+      <select
+        value={detail.target ?? ""}
+        disabled={locked}
+        aria-label="Target"
+        onChange={(e) => void field(["target"], e.target.value)}
+      >
+        {!known && <option value={detail.target ?? ""}>{detail.target ?? "(none)"} (not in the show)</option>}
+        {choices.map((t) => (
+          <option key={t.id} value={t.id}>
+            {t.label}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
+/** A fade's fields, a part at a time: how it moves (timing), and what it
+ * moves the target's sound and pictures to. */
+function Fade({
+  detail,
+  part,
+  locked,
+  onEdit,
+  onProblem,
+  field,
+}: {
+  detail: CueDetail;
+  part: "timing" | "sound" | "picture";
+  locked: boolean;
   onEdit: (edit: EditRequest) => Promise<boolean>;
   onProblem: (text: string) => void;
   field: (path: string[], value: unknown) => Promise<boolean>;
 }) {
   const fade = detail.fade!;
-  const choices = targets.filter((t) => t.id !== detail.id);
-  const known = choices.some((t) => t.id === detail.target);
   /** A field holding a number, or nothing ("" removes it: not faded). */
   const numberField = (label: string, key: string, value: number | null, title: string, extra = "") => (
     <label>
@@ -683,32 +778,11 @@ function Fade({
       />
     </label>
   );
-  const showSound = fade.target_sound || fade.level !== null || fade.sends.length > 0 || fade.rate !== null;
-  const showPicture =
-    fade.target_picture ||
-    fade.opacity !== null ||
-    fade.position !== null ||
-    fade.scale !== null ||
-    fade.rotation !== null;
+  const shows = fadeShows(fade);
   return (
     <div className="inspector-fade">
+      {part === "timing" && (
       <div className="inspector-grid">
-        <label className="wide">
-          <span>Target</span>
-          <select
-            value={detail.target ?? ""}
-            disabled={locked}
-            aria-label="Target"
-            onChange={(e) => void field(["target"], e.target.value)}
-          >
-            {!known && <option value={detail.target ?? ""}>{detail.target ?? "(none)"} (not in the show)</option>}
-            {choices.map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.label}
-              </option>
-            ))}
-          </select>
-        </label>
         <label>
           <span>Duration</span>
           <Field
@@ -755,9 +829,11 @@ function Fade({
           />
           <span>Stop the target when done</span>
         </label>
+        {!shows.sound && !shows.picture && <p className="muted small">Its target has nothing to fade.</p>}
       </div>
+      )}
 
-      {showSound && (
+      {part === "sound" && (
         <>
           <div className="inspector-grid fade-targets">
             <label>
@@ -795,7 +871,7 @@ function Fade({
         </>
       )}
 
-      {showPicture && (
+      {part === "picture" && (
         <div className="inspector-grid fade-targets">
           {numberField("Opacity", "opacity", fade.opacity, "0-100; blank: not faded")}
           {numberField("Rotation", "rotation", fade.rotation, "Degrees clockwise; blank: not faded")}
@@ -839,7 +915,6 @@ function Fade({
           </label>
         </div>
       )}
-      {!showSound && !showPicture && <p className="muted small">Its target has nothing to fade.</p>}
     </div>
   );
 }

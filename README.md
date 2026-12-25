@@ -218,7 +218,9 @@ Open a show (or drop it on the window), and run it:
   then by file name alone; anything not there is looked for beside the
   show. The app remembers the folder for each show.
 - **Editing:** the inspector under the cue list shows the standby cue's
-  fields. It's behind an Edit lock (locked at each start): **Edit → Unlock
+  fields in tabs: Basics, then whichever of Fade, Time & Loops, Audio
+  Levels, Geometry and Script the cue has (the tab you pick stays picked
+  as you move between cues that have it). It's behind an Edit lock (locked at each start): **Edit → Unlock
   editing**, or the inspector's lock button, lets you change them, and then
   it stays on the cue you click or move to with ↑ ↓ (a GO doesn't take it
   away). Number, name, notes, armed, pre- and post-wait (seconds, or

@@ -415,10 +415,40 @@ tr.inspected td {
 }
 /* The cue's own fields on the left, its sound on the right (stacked when narrow). */
 .inspector-body {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(22rem, 1fr));
-  gap: 0.5rem 2rem;
-  align-items: start;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  min-height: 8rem;
+}
+/* QLab-like tabs: Basics, Fade, Time & Loops, Audio Levels, Geometry, Script. */
+.inspector-tabs {
+  display: flex;
+  gap: 0.15rem;
+  border-bottom: 1px solid var(--line);
+  margin: 0 0 0.6rem;
+}
+.inspector-tab {
+  background: transparent;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: 6px 6px 0 0;
+  padding: 0.25rem 0.8rem;
+  font-size: 0.85rem;
+  color: var(--muted);
+  margin-bottom: -1px;
+}
+.inspector-tab:hover {
+  color: var(--text);
+}
+.inspector-tab.active {
+  color: var(--text);
+  background: var(--panel-2);
+  border-color: var(--line);
+  border-bottom: 1px solid var(--panel-2);
+}
+.inspector-file {
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
 }
 .inspector-grid {
   display: flex;
@@ -474,6 +504,11 @@ tr.inspected td {
 .inspector textarea:disabled {
   opacity: 0.75;
   cursor: default;
+}
+/* Unlocked, a field that's off for another reason (play count while looping) looks it. */
+.inspector:not(.locked) input:disabled,
+.inspector:not(.locked) select:disabled {
+  opacity: 0.4;
 }
 .inspector input:focus,
 .inspector select:focus,
