@@ -217,9 +217,14 @@ export function Inspector({
         </label>
       </div>
 
+      {(detail.wait !== null || detail.group_mode !== null) && (
+        <WaitAndGroup detail={detail} locked={locked} field={field} />
+      )}
+      {detail.media && <Playback detail={detail} locked={locked} onProblem={onProblem} field={field} />}
       {detail.sound && (
         <Sound detail={detail} locked={locked} onEdit={onEdit} onProblem={onProblem} field={field} />
       )}
+      {detail.picture && <Picture detail={detail} locked={locked} onProblem={onProblem} field={field} />}
       {detail.fade && (
         <Fade
           detail={detail}
@@ -293,6 +298,322 @@ function Sound({
         onEdit={onEdit}
         onProblem={onProblem}
       />
+    </div>
+  );
+}
+
+type FieldEdit = (path: string[], value: unknown) => Promise<boolean>;
+
+/** m:ss.s for a file's length. */
+function lengthText(s: number): string {
+  const m = Math.floor(s / 60);
+  const rest = (s - m * 60).toFixed(1).padStart(4, "0");
+  return `${m}:${rest}`;
+}
+
+/** A value as written: none (null) when it's the default, so the file stays as cute writes it. */
+function unlessDefault<T>(value: T, fallback: T): T | null {
+  return value === fallback ? null : value;
+}
+
+/** A duration field: seconds or "500ms", "1:23.5"; blank or the default removes it. */
+function durationField(
+  label: string,
+  key: string,
+  value: number | null,
+  locked: boolean,
+  field: FieldEdit,
+  title: string,
+  placeholder = "0",
+) {
+  return (
+    <label>
+      <span>{label}</span>
+      <Field
+        label={label}
+        value={value === null ? "" : secondsText(value)}
+        disabled={locked}
+        className="short"
+        placeholder={placeholder}
+        title={title}
+        onCommit={(t) => {
+          const v = durationValue(t);
+          return field([key], v === 0 ? null : v);
+        }}
+      />
+    </label>
+  );
+}
+
+/** A number field; `fallback` (the default) and blank remove it. */
+function numberInput(
+  label: string,
+  key: string,
+  value: number | null,
+  fallback: number | null,
+  locked: boolean,
+  field: FieldEdit,
+  onProblem: (text: string) => void,
+  title: string,
+  extra = "",
+) {
+  return (
+    <label>
+      <span>{label}</span>
+      <Field
+        label={label}
+        value={value === null ? "" : String(Math.round(value * 1000) / 1000)}
+        disabled={locked}
+        className="short"
+        placeholder={fallback === null ? "—" : String(fallback)}
+        title={title}
+        onCommit={(t) => {
+          const n = parseNumber(t);
+          if (n === undefined) {
+            onProblem(`“${t}” isn't a number${extra}`);
+            return false;
+          }
+          return field([key], n === null ? null : unlessDefault(n, fallback));
+        }}
+      />
+    </label>
+  );
+}
+
+const GROUP_MODES: [string, string][] = [
+  ["timeline", "Timeline: start all"],
+  ["start_first", "Start first"],
+  ["start_first_and_enter", "Start first and enter"],
+  ["start_random", "Start random"],
+  ["playlist", "Playlist"],
+];
+
+/** A wait cue's duration; a group's mode. */
+function WaitAndGroup({ detail, locked, field }: { detail: CueDetail; locked: boolean; field: FieldEdit }) {
+  return (
+    <div className="inspector-grid">
+      {detail.wait !== null &&
+        durationField("Duration", "duration", detail.wait, locked, field, "Seconds, or 500ms, 1:23.5")}
+      {detail.group_mode !== null && (
+        <label className="wide">
+          <span>Mode</span>
+          <select
+            value={detail.group_mode}
+            disabled={locked}
+            aria-label="Group mode"
+            title="What starting the group does with its cues"
+            onChange={(e) => void field(["mode"], unlessDefault(e.target.value, "timeline"))}
+          >
+            {GROUP_MODES.map(([v, text]) => (
+              <option key={v} value={v}>
+                {text}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+    </div>
+  );
+}
+
+/** How a media cue plays its file: fades, and for sound and video where and how often. */
+function Playback({
+  detail,
+  locked,
+  onProblem,
+  field,
+}: {
+  detail: CueDetail;
+  locked: boolean;
+  onProblem: (text: string) => void;
+  field: FieldEdit;
+}) {
+  const media = detail.media!;
+  const p = detail.playback;
+  const timing = "Seconds, or 500ms, 1:23.5";
+  return (
+    <div className="inspector-playback">
+      <div className="inspector-subhead">
+        Playback
+        <span className="muted small file-name" title="The file isn't changed here">
+          {media.file ?? "(a source, not a file)"}
+          {p?.length != null ? ` · ${lengthText(p.length)}` : ""}
+        </span>
+      </div>
+      <div className="inspector-grid">
+        {p && (
+          <>
+            {durationField("Start", "start", p.start, locked, field, `${timing}: into the file`)}
+            {durationField("End", "end", p.end, locked, field, `${timing}: into the file; blank: its end`, "end")}
+          </>
+        )}
+        {durationField("Fade in", "fade_in", media.fade_in, locked, field, `${timing}: up from nothing`)}
+        {durationField("Fade out", "fade_out", media.fade_out, locked, field, `${timing}: down to nothing at the end`)}
+        {p && (
+          <>
+            <label>
+              <span>Play count</span>
+              <Field
+                label="Play count"
+                value={String(p.play_count)}
+                disabled={locked || p.loop}
+                className="short"
+                placeholder="1"
+                title={p.loop ? "It loops until stopped" : "How many times it plays through"}
+                onCommit={(t) => {
+                  const n = parseNumber(t);
+                  if (n === undefined || (n !== null && (!Number.isInteger(n) || n < 1))) {
+                    onProblem(`“${t}” isn't a play count: a whole number, 1 or more`);
+                    return false;
+                  }
+                  return field(["play_count"], n === null ? null : unlessDefault(n, 1));
+                }}
+              />
+            </label>
+            {numberInput("Rate", "rate", p.rate, 1, locked, field, onProblem, "Playback speed: 1 is normal", " (1 is normal speed)")}
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={p.loop}
+                disabled={locked}
+                onChange={(e) => void field(["loop"], e.target.checked ? true : null)}
+              />
+              <span>Loop</span>
+            </label>
+            <label
+              className="check"
+              title="Keep the pitch when the rate changes. The player doesn't yet: its pitch follows the rate."
+            >
+              <input
+                type="checkbox"
+                checked={p.preserve_pitch}
+                disabled={locked}
+                onChange={(e) => void field(["preserve_pitch"], e.target.checked ? null : false)}
+              />
+              <span>Keep pitch</span>
+            </label>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+const FITS: [string, string][] = [
+  ["fit", "Fit (whole, keep shape)"],
+  ["fill", "Fill (cover, may crop)"],
+  ["stretch", "Stretch (cover exactly)"],
+  ["none", "None (pixel for pixel)"],
+];
+
+/** Where and how a video or image shows. */
+function Picture({
+  detail,
+  locked,
+  onProblem,
+  field,
+}: {
+  detail: CueDetail;
+  locked: boolean;
+  onProblem: (text: string) => void;
+  field: FieldEdit;
+}) {
+  const pic = detail.picture!;
+  const first = pic.stages[0]?.id ?? null;
+  const known = pic.stage === null || pic.stages.some((s) => s.id === pic.stage);
+  return (
+    <div className="inspector-picture">
+      <div className="inspector-subhead">Picture</div>
+      <div className="inspector-grid">
+        {pic.stages.length > 0 && (
+          <label className="wide">
+            <span>Stage</span>
+            <select
+              value={pic.stage ?? first ?? ""}
+              disabled={locked}
+              aria-label="Stage"
+              onChange={(e) => void field(["stage"], unlessDefault(e.target.value, first))}
+            >
+              {!known && <option value={pic.stage ?? ""}>{pic.stage} (not in the show)</option>}
+              {pic.stages.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name || s.id}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        <label>
+          <span>Fit</span>
+          <select
+            value={pic.fit}
+            disabled={locked}
+            aria-label="Fit"
+            onChange={(e) => void field(["fit"], unlessDefault(e.target.value, "fit"))}
+          >
+            {FITS.map(([v, text]) => (
+              <option key={v} value={v}>
+                {text}
+              </option>
+            ))}
+          </select>
+        </label>
+        {numberInput("Opacity", "opacity", pic.opacity, 100, locked, field, onProblem, "0-100")}
+        <label>
+          <span>Position</span>
+          <Field
+            label="Position"
+            value={pic.position[0] === 0 && pic.position[1] === 0 ? "" : `${pic.position[0]}, ${pic.position[1]}`}
+            disabled={locked}
+            className="short"
+            placeholder="0, 0"
+            title="x, y in pixels from the stage's center (y down)"
+            onCommit={(t) => {
+              const p = parsePair(t, false);
+              if (p === undefined || typeof p === "number") {
+                onProblem(`“${t}” isn't a position: x, y`);
+                return false;
+              }
+              return field(["position"], p && (p.x !== 0 || p.y !== 0) ? p : null);
+            }}
+          />
+        </label>
+        <label>
+          <span>Scale</span>
+          <Field
+            label="Scale"
+            value={pic.scale[0] === 1 && pic.scale[1] === 1 ? "" : pairText(pic.scale)}
+            disabled={locked}
+            className="short"
+            placeholder="1"
+            title="One number, or x, y (1 is its size)"
+            onCommit={(t) => {
+              const s = parsePair(t, true);
+              if (s === undefined) {
+                onProblem(`“${t}” isn't a scale: a number, or x, y`);
+                return false;
+              }
+              const one = s === 1 || (s !== null && typeof s === "object" && s.x === 1 && s.y === 1);
+              return field(["scale"], one ? null : s);
+            }}
+          />
+        </label>
+        {numberInput("Rotation", "rotation", pic.rotation, 0, locked, field, onProblem, "Degrees clockwise")}
+        {numberInput("Layer", "layer", pic.layer, null, locked, field, onProblem, "0-1000, higher on top; blank: the player's choice")}
+        {detail.kind === "image" &&
+          durationField("Duration", "duration", pic.duration, locked, field, "Seconds it shows; blank: until stopped", "until stopped")}
+        {detail.kind === "video" && (
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={pic.hold_last_frame}
+              disabled={locked}
+              onChange={(e) => void field(["hold_last_frame"], e.target.checked ? true : null)}
+            />
+            <span>Hold the last frame</span>
+          </label>
+        )}
+      </div>
     </div>
   );
 }

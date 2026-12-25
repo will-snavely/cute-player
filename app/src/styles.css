@@ -530,6 +530,19 @@ tr.inspected td {
 .inspector-subhead {
   font-weight: 600;
 }
+.inspector-playback,
+.inspector-picture {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+.inspector-subhead .file-name {
+  font-weight: normal;
+  margin-left: 0.6rem;
+}
+.inspector-picture select {
+  max-width: 16rem;
+}
 .script-code {
   margin: 0;
   padding: 0.4rem 0.6rem;

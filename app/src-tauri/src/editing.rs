@@ -152,6 +152,65 @@ pub struct CueDetail {
     pub fade: Option<FadeDetail>,
     /// A script cue's code, shown read-only (scripts are edited in cute's editor).
     pub code: Option<String>,
+    /// A wait cue's duration.
+    pub wait: Option<f64>,
+    /// A group's mode ("timeline", "start_first", ...).
+    pub group_mode: Option<&'static str>,
+    /// Cues with a media file (audio, video, image).
+    pub media: Option<MediaDetail>,
+    /// How audio and video cues play their file.
+    pub playback: Option<PlaybackDetail>,
+    /// How video and image cues look.
+    pub picture: Option<PictureDetail>,
+}
+
+#[derive(Serialize)]
+pub struct MediaDetail {
+    /// The file as written (None: from a source, such as a Drive file).
+    pub file: Option<String>,
+    /// Seconds it comes up from nothing, and goes down to nothing at the end.
+    pub fade_in: f64,
+    pub fade_out: f64,
+}
+
+#[derive(Serialize)]
+pub struct PlaybackDetail {
+    /// Seconds into the file it starts at, and ends at (None: the file's end).
+    pub start: f64,
+    pub end: Option<f64>,
+    pub play_count: u32,
+    #[serde(rename = "loop")]
+    pub looped: bool,
+    pub rate: f64,
+    pub preserve_pitch: bool,
+    /// The file's length in seconds, when it's loaded.
+    pub length: Option<f64>,
+}
+
+#[derive(Serialize)]
+pub struct PictureDetail {
+    /// The stage it plays on (None: the first).
+    pub stage: Option<String>,
+    /// The show's stages, to choose from.
+    pub stages: Vec<StageDetail>,
+    /// Stacking order 0-1000 (None: the player's choice).
+    pub layer: Option<u32>,
+    pub opacity: f64,
+    /// "fit", "fill", "stretch" or "none".
+    pub fit: &'static str,
+    pub position: (f64, f64),
+    pub scale: (f64, f64),
+    pub rotation: f64,
+    /// A video's: keep its last frame up when it ends.
+    pub hold_last_frame: bool,
+    /// An image's: how long it shows (None: until stopped).
+    pub duration: Option<f64>,
+}
+
+#[derive(Serialize)]
+pub struct StageDetail {
+    pub id: String,
+    pub name: String,
 }
 
 /// A fade cue's fields: how it moves, and what it moves its target to
@@ -324,5 +383,80 @@ pub fn detail(doc: &Document, media: &LoadedMedia, id: &str) -> Result<CueDetail
             CueKind::Script { code } => Some(code.clone()),
             _ => None,
         },
+        wait: match cue.kind {
+            CueKind::Wait { duration } => Some(duration),
+            _ => None,
+        },
+        group_mode: match cue.kind {
+            CueKind::Group { mode, .. } => Some(match mode {
+                show::GroupMode::Timeline => "timeline",
+                show::GroupMode::StartFirst => "start_first",
+                show::GroupMode::StartFirstAndEnter => "start_first_and_enter",
+                show::GroupMode::StartRandom => "start_random",
+                show::GroupMode::Playlist => "playlist",
+            }),
+            _ => None,
+        },
+        media: media_of(&cue.kind).map(|m| MediaDetail {
+            file: m.file.clone(),
+            fade_in: m.fade_in,
+            fade_out: m.fade_out,
+        }),
+        playback: cue.playback().map(|p| PlaybackDetail {
+            start: p.start,
+            end: p.end,
+            play_count: p.play_count,
+            looped: p.looped,
+            rate: p.rate,
+            preserve_pitch: p.preserve_pitch,
+            length: media
+                .lengths
+                .get(&cue.id)
+                .copied()
+                .or_else(|| media.clips.get(&cue.id).map(|c| c.length())),
+        }),
+        picture: picture_of(&cue.kind).map(|(visual, hold_last_frame, duration)| PictureDetail {
+            stage: visual.stage.clone(),
+            stages: show
+                .video
+                .stages
+                .iter()
+                .map(|s| StageDetail {
+                    id: s.id.clone(),
+                    name: s.name.clone(),
+                })
+                .collect(),
+            layer: visual.layer,
+            opacity: visual.opacity,
+            fit: visual.fit.name(),
+            position: visual.position,
+            scale: visual.scale,
+            rotation: visual.rotation,
+            hold_last_frame,
+            duration,
+        }),
     })
+}
+
+fn media_of(kind: &CueKind) -> Option<&show::Media> {
+    match kind {
+        CueKind::Audio(p) | CueKind::Video { playback: p, .. } => Some(&p.media),
+        CueKind::Image { media, .. } => Some(media),
+        _ => None,
+    }
+}
+
+/// A picture's look, a video's hold_last_frame, an image's duration.
+fn picture_of(kind: &CueKind) -> Option<(&show::Visual, bool, Option<f64>)> {
+    match kind {
+        CueKind::Video {
+            visual,
+            hold_last_frame,
+            ..
+        } => Some((visual, *hold_last_frame, None)),
+        CueKind::Image {
+            visual, duration, ..
+        } => Some((visual, false, *duration)),
+        _ => None,
+    }
 }

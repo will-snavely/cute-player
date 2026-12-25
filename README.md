@@ -222,7 +222,13 @@ Open a show (or drop it on the window), and run it:
   editing**, or the inspector's lock button, lets you change them, and then
   it stays on the cue you click or move to with ↑ ↓ (a GO doesn't take it
   away). Number, name, notes, armed, pre- and post-wait (seconds, or
-  `500ms`, `1:23.5`), continue mode; for sound cues the level and the
+  `500ms`, `1:23.5`), continue mode; a wait's duration, a group's mode;
+  for media cues the fade in and out, and for audio and video where in the
+  file it starts and ends, play count, loop, rate and keep pitch (written to
+  the file; the player's pitch still follows the rate); for video and image
+  cues the stage, fit, opacity, position, scale, rotation and layer, a
+  video's hold last frame, an image's duration. A field set back to its
+  default is taken out of the file. For sound cues the level and the
   sends: which of the show's outputs it plays to, each send's level (dB, or
   `-inf`), and its matrix, a grid of output channels by file channels
   (blank sends nothing), starting from the default. A cue with no sends plays

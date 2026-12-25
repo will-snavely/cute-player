@@ -666,6 +666,91 @@ cue_lists:
     }
 
     #[test]
+    fn playback_and_picture_fields_as_the_window_sends_them() {
+        let mut d = Document::parse(
+            "cute: 1
+video: {stages: [{id: main, width: 1920, height: 1080}, {id: back, width: 800, height: 600}]}
+cue_lists: [{id: main, cues: [
+  {type: audio, id: a, file: a.wav},
+  {type: video, id: v, file: v.mp4},
+  {type: image, id: i, file: i.png}]}]",
+        )
+        .unwrap();
+        let json = |s: &str| Some(from_json(&serde_json::from_str(s).unwrap()));
+        for (cue, path, value) in [
+            ("a", "start", json("\"1:02.5\"")),
+            ("a", "end", json("70")),
+            ("a", "play_count", json("3")),
+            ("a", "loop", json("true")),
+            ("a", "rate", json("1.5")),
+            ("a", "preserve_pitch", json("false")),
+            ("a", "fade_in", json("\"500ms\"")),
+            ("v", "position", json("{\"x\": 10, \"y\": -5}")),
+            ("v", "scale", json("0.5")),
+            ("v", "stage", json("\"back\"")),
+            ("v", "fit", json("\"fill\"")),
+            ("v", "hold_last_frame", json("true")),
+            ("i", "scale", json("{\"x\": 2, \"y\": 1}")),
+            ("i", "layer", json("7")),
+            ("i", "opacity", json("40")),
+            ("i", "duration", json("4")),
+        ] {
+            d.apply(&field(cue, &[path], value))
+                .unwrap_or_else(|e| panic!("{cue}.{path}: {e}"));
+        }
+        let show = d.show();
+        let a = show.find("a").unwrap().playback().unwrap();
+        assert_eq!(
+            (a.start, a.end, a.play_count, a.looped),
+            (62.5, Some(70.0), 3, true)
+        );
+        assert_eq!(
+            (a.rate, a.preserve_pitch, a.media.fade_in),
+            (1.5, false, 0.5)
+        );
+        let CueKind::Video {
+            visual,
+            hold_last_frame,
+            ..
+        } = &show.find("v").unwrap().kind
+        else {
+            unreachable!()
+        };
+        assert_eq!((visual.position, visual.scale), ((10.0, -5.0), (0.5, 0.5)));
+        assert_eq!(
+            (visual.stage.as_deref(), visual.fit.name(), *hold_last_frame),
+            (Some("back"), "fill", true)
+        );
+        let CueKind::Image {
+            visual, duration, ..
+        } = &show.find("i").unwrap().kind
+        else {
+            unreachable!()
+        };
+        assert_eq!(
+            (visual.scale, visual.layer, visual.opacity, *duration),
+            ((2.0, 1.0), Some(7), 40.0, Some(4.0))
+        );
+        // Written as cute writes them.
+        let v = &d.value()["cue_lists"][0]["cues"][1];
+        assert_eq!(v["position"]["x"], 10);
+        assert_eq!(v["scale"], 0.5);
+        // What the loader refuses isn't made.
+        for (cue, path, value) in [
+            ("a", "end", json("1")),
+            ("a", "rate", json("0")),
+            ("a", "play_count", json("0")),
+            ("i", "layer", json("2000")),
+            ("v", "scale", json("0")),
+        ] {
+            assert!(
+                d.apply(&field(cue, &[path], value)).is_err(),
+                "{cue}.{path}"
+            );
+        }
+    }
+
+    #[test]
     fn levels_keep_each_sends_matrix_in_one_undo() {
         let mut d = doc();
         d.apply(&Edit::Send {

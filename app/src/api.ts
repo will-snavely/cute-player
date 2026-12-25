@@ -86,6 +86,54 @@ export interface CueDetail {
   fade: FadeDetail | null;
   /** A script cue's code, read-only here (scripts are edited in cute's editor). */
   code: string | null;
+  /** A wait cue's duration. */
+  wait: number | null;
+  group_mode: GroupMode | null;
+  /** Cues with a media file (audio, video, image). */
+  media: MediaDetail | null;
+  /** How audio and video cues play their file. */
+  playback: PlaybackDetail | null;
+  /** How video and image cues look. */
+  picture: PictureDetail | null;
+}
+
+export type GroupMode = "timeline" | "start_first" | "start_first_and_enter" | "start_random" | "playlist";
+export type Fit = "fit" | "fill" | "stretch" | "none";
+
+export interface MediaDetail {
+  /** null: from a source, such as a Drive file. */
+  file: string | null;
+  fade_in: number;
+  fade_out: number;
+}
+
+export interface PlaybackDetail {
+  start: number;
+  /** null: the file's end. */
+  end: number | null;
+  play_count: number;
+  loop: boolean;
+  rate: number;
+  preserve_pitch: boolean;
+  /** The file's length in seconds, when it's loaded. */
+  length: number | null;
+}
+
+export interface PictureDetail {
+  /** null: the first stage. */
+  stage: string | null;
+  stages: { id: string; name: string }[];
+  /** null: the player's choice. */
+  layer: number | null;
+  opacity: number;
+  fit: Fit;
+  position: [number, number];
+  scale: [number, number];
+  rotation: number;
+  /** A video's: keep its last frame up when it ends. */
+  hold_last_frame: boolean;
+  /** An image's: seconds it shows (null: until stopped). */
+  duration: number | null;
 }
 
 /** A fade cue's fields; a target that's null isn't faded. */
