@@ -695,6 +695,55 @@ tr.paused .fill {
   padding: 0.15rem 0.6rem;
   font-size: 0.85rem;
 }
+.run-buttons button.pressed {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+/* Riding a running cue's levels. */
+.levels {
+  margin-top: 0.45rem;
+  display: grid;
+  gap: 0.2rem;
+}
+.level {
+  display: grid;
+  grid-template-columns: 4.2rem 1fr 3.2rem;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.8rem;
+}
+.level-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
+.level.ridden .level-name,
+.level.ridden .level-db {
+  color: var(--amber);
+}
+.level input[type="range"] {
+  width: 100%;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.level.ridden input[type="range"] {
+  accent-color: var(--amber);
+}
+.level-db {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.levels-foot {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.75rem;
+  margin-top: 0.15rem;
+}
+.levels-foot button {
+  padding: 0.1rem 0.6rem;
+}
 .log {
   margin: 0;
   font-size: 0.75rem;

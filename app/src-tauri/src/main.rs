@@ -96,6 +96,12 @@ fn edit_cue(control: State<'_, Control>, edit: EditRequest) -> Result<EditView, 
     ask_edit(&control, control::Change::Edit(edit.into()))
 }
 
+/// Store the levels ridden on a running cue in the cue: an edit, undone and saved like any.
+#[tauri::command(async)]
+fn keep_levels(control: State<'_, Control>, cue: String) -> Result<EditView, String> {
+    ask_edit(&control, control::Change::Keep(cue))
+}
+
 #[tauri::command(async)]
 fn undo_edit(control: State<'_, Control>) -> Result<EditView, String> {
     ask_edit(&control, control::Change::Undo)
@@ -307,6 +313,18 @@ fn standby(control: State<'_, Control>, list: String, cue: Option<String>) -> Re
     control.send(Command::Standby { list, cue })
 }
 
+/// Ride a running cue's level live (this playback only). `db`: null for silence.
+#[tauri::command]
+fn ride(
+    control: State<'_, Control>,
+    cue: String,
+    key: String,
+    db: Option<f64>,
+) -> Result<(), String> {
+    let db = db.unwrap_or(f64::NEG_INFINITY);
+    control.send(Command::Ride { cue, key, db })
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -328,6 +346,7 @@ fn main() {
             open_show,
             set_patch,
             edit_cue,
+            keep_levels,
             undo_edit,
             redo_edit,
             save_show,
@@ -351,7 +370,8 @@ fn main() {
             stop_all,
             pause,
             resume,
-            standby
+            standby,
+            ride
         ])
         .run(tauri::generate_context!())
         .expect("error while running cute player");

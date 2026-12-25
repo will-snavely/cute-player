@@ -25,6 +25,7 @@ import {
 } from "./api";
 import { DisplayPatchDialog } from "./DisplayPatchDialog";
 import { Inspector } from "./Inspector";
+import { Levels } from "./Levels";
 import { Menu, MenuBar, MenuItem, MenuNote, MenuSeparator } from "./Menu";
 import { PatchDialog } from "./PatchDialog";
 
@@ -632,8 +633,9 @@ export default function App() {
         return;
       }
       // Menus and fields keep their keys, except Esc: stop all works from anywhere.
+      // A level fader isn't a field: GO must still go after riding one.
       const inField =
-        e.target instanceof HTMLInputElement ||
+        (e.target instanceof HTMLInputElement && e.target.type !== "range") ||
         e.target instanceof HTMLSelectElement ||
         e.target instanceof HTMLTextAreaElement;
       const ctrl = e.ctrlKey || e.metaKey;
@@ -713,6 +715,15 @@ export default function App() {
           notify(`Not changed: ${errorText(e)}`);
           return false;
         }),
+    [edited, notify],
+  );
+
+  const keepLevels = useCallback(
+    (cue: string) =>
+      void player
+        .keepLevels(cue)
+        .then(edited)
+        .catch((e) => notify(`Not kept: ${errorText(e)}`)),
     [edited, notify],
   );
 
@@ -1120,7 +1131,14 @@ export default function App() {
               <h2>Running</h2>
               {(status?.running ?? []).length === 0 && <p className="muted">Nothing running.</p>}
               {(status?.running ?? []).map((r) => (
-                <RunCard key={r.cue} run={r} cue={cues.get(r.cue)} call={call} />
+                <RunCard
+                  key={r.cue}
+                  run={r}
+                  cue={cues.get(r.cue)}
+                  call={call}
+                  locked={!unlocked}
+                  onKeep={keepLevels}
+                />
               ))}
               <h2>Log</h2>
               <pre className="log">{log.slice().reverse().join("\n")}</pre>
@@ -1140,8 +1158,23 @@ export default function App() {
   );
 }
 
-function RunCard({ run, cue, call }: { run: Run; cue: CueRow | undefined; call: (p: Promise<void>) => void }) {
+function RunCard({
+  run,
+  cue,
+  call,
+  locked,
+  onKeep,
+}: {
+  run: Run;
+  cue: CueRow | undefined;
+  call: (p: Promise<void>) => void;
+  locked: boolean;
+  onKeep: (cue: string) => void;
+}) {
+  const [riding, setRiding] = useState(false);
   const waiting = !run.acting;
+  const ridable = run.levels.length > 0;
+  const ridden = run.levels.some((l) => l.ridden);
   const fraction = run.duration ? Math.min(1, Math.max(0, run.elapsed / run.duration)) : null;
   return (
     <div className={`run ${run.paused ? "paused" : ""} ${run.stopping ? "stopping" : ""}`}>
@@ -1167,7 +1200,25 @@ function RunCard({ run, cue, call }: { run: Run; cue: CueRow | undefined; call: 
           <button onClick={() => call(player.pause(run.cue))}>Pause</button>
         )}
         <button onClick={() => call(player.stop(run.cue))}>Stop</button>
+        {ridable && (
+          <button
+            className={riding ? "quiet pressed" : "quiet"}
+            aria-expanded={riding}
+            onClick={() => setRiding(!riding)}
+            title="Ride this cue's levels live"
+          >
+            Levels{ridden ? " •" : ""}
+          </button>
+        )}
       </div>
+      {ridable && riding && (
+        <Levels
+          levels={run.levels}
+          locked={locked}
+          onRide={(key, db) => call(player.ride(run.cue, key, db))}
+          onKeep={() => onKeep(run.cue)}
+        />
+      )}
     </div>
   );
 }

@@ -127,6 +127,12 @@ fn is_level(key: &str) -> bool {
     matches!(key, "level" | "panic" | "retrigger") || key.starts_with("outputs.")
 }
 
+/// The output of a send level's key ("outputs.{output}.level").
+fn send_output(key: &str) -> Option<&str> {
+    let out = key.strip_prefix("outputs.")?.strip_suffix(".level")?;
+    (!out.is_empty() && !out.contains('.')).then_some(out)
+}
+
 /// An active cue's progress (`Engine::status`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunStatus {
@@ -142,6 +148,22 @@ pub struct RunStatus {
     pub elapsed: f64,
     /// The action's whole length, when it is known and finite.
     pub duration: Option<f64>,
+    /// A sounding cue's main level and send levels now, for riding (empty
+    /// for other cues, and during the pre-wait).
+    pub levels: Vec<LiveLevel>,
+}
+
+/// One of a sounding cue's levels, as it is now (`RunStatus::levels`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LiveLevel {
+    /// "level", or "outputs.{output}.level": the key `Engine::ride` takes.
+    pub key: String,
+    /// The output, for a send level.
+    pub output: Option<String>,
+    /// dB now (with any fade), -inf for silence.
+    pub db: f64,
+    /// Set by a ride, and no fade has taken it over since.
+    pub ridden: bool,
 }
 
 // --- Curves -------------------------------------------------------------------
@@ -289,6 +311,8 @@ struct Run {
     faded: Vec<(RunId, String)>,
     fade_targets: Vec<RunId>,
     end_timer: Option<TimerId>,
+    /// Levels the operator has ridden (`Engine::ride`), until a fade takes one over.
+    ridden: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -736,9 +760,72 @@ impl Engine {
                     stopping: r.stopping,
                     elapsed,
                     duration,
+                    levels: self.live_levels(run),
                 }
             })
             .collect()
+    }
+
+    fn live_levels(&self, run: RunId) -> Vec<LiveLevel> {
+        let r = &self.runs[run];
+        if r.sound.is_none() {
+            return Vec::new();
+        }
+        r.params
+            .iter()
+            .filter_map(|(key, p)| {
+                let output = if key == "level" {
+                    None
+                } else {
+                    Some(send_output(key)?.to_string())
+                };
+                Some(LiveLevel {
+                    key: key.clone(),
+                    output,
+                    db: self.param_at(p, self.now),
+                    ridden: r.ridden.contains(key),
+                })
+            })
+            .collect()
+    }
+
+    /// Ride one of a sounding cue's levels: set it now, live. `key` is "level"
+    /// or "outputs.{output}.level" (an output the cue sends to). It takes over
+    /// from any fade moving that level; a later fade takes over from it. Only
+    /// this playback changes, never the show.
+    pub fn ride(&mut self, cue: &str, key: &str, db: f64) -> Result<()> {
+        let run = self
+            .active_run(cue)
+            .ok_or_else(|| EngineError(format!("cue {cue:?} isn't running")))?;
+        if self.runs[run].sound.is_none() {
+            return Err(EngineError(format!("cue {cue:?} isn't sounding")));
+        }
+        if !self.runs[run].def.armed {
+            return Err(EngineError(format!("cue {cue:?} is disarmed")));
+        }
+        if key != "level" && send_output(key).is_none() {
+            return Err(EngineError(format!("can't ride {key:?}")));
+        }
+        if self.param(run, key).is_none() {
+            return Err(EngineError(format!("cue {cue:?} has no {key:?}")));
+        }
+        if db.is_nan() || db > crate::show::MAX_LEVEL {
+            return Err(EngineError(format!(
+                "a level is a number of dB up to +{}",
+                crate::show::MAX_LEVEL
+            )));
+        }
+        let value = if db <= FLOOR_DB {
+            f64::NEG_INFINITY
+        } else {
+            db
+        };
+        self.set_param(run, key, Param { value, ramp: None });
+        let ridden = &mut self.runs[run].ridden;
+        if !ridden.iter().any(|k| k == key) {
+            ridden.push(key.to_string());
+        }
+        Ok(())
     }
 
     /// When the stop all fading everything out ends (show time), if one is.
@@ -1114,6 +1201,7 @@ impl Engine {
             faded: Vec::new(),
             fade_targets: Vec::new(),
             end_timer: None,
+            ridden: Vec::new(),
         });
         let run = self.runs.len() - 1;
         self.active.push(run);
@@ -1997,6 +2085,7 @@ impl Engine {
         if let Some(fade) = fade {
             self.runs[fade].faded.push((run, key.to_string()));
         }
+        self.runs[run].ridden.retain(|k| k != key); // the fade takes it over
         if key == "rate" {
             self.rebase(run);
         }

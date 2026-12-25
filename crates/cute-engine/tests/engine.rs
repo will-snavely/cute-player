@@ -391,3 +391,103 @@ fn stopping_a_cue_list_stops_its_cues_and_continues() {
         (Some("c"), &EventKind::Stopped)
     );
 }
+
+const RIDE_SHOW: &str = "cute: 1
+audio: {outputs: [{id: mains, channels: [L, R]}, {id: sub, channels: 1}]}
+cue_lists: [{id: main, cues: [
+  {type: audio, id: a, file: a.wav, level: -6, outputs: {mains: 0, sub: -10}},
+  {type: fade, id: f, target: a, level: -20, outputs: {sub: -30}, duration: 4, curve: linear},
+  {type: audio, id: b, file: b.wav, pre_wait: 5},
+  {type: audio, id: off, file: c.wav, armed: false},
+  {type: wait, id: m, duration: 10}]}]";
+
+fn level(e: &Engine, cue: &str, key: &str) -> (f64, bool) {
+    let s = e.status().into_iter().find(|s| s.cue == cue).unwrap();
+    let l = s.levels.iter().find(|l| l.key == key).unwrap();
+    (l.db, l.ridden)
+}
+
+#[test]
+fn a_ride_sets_a_level_live() {
+    let mut e = engine(RIDE_SHOW, 60.0);
+    e.start("a").unwrap();
+    e.advance(1.0).unwrap();
+    let s = e.status().into_iter().find(|s| s.cue == "a").unwrap();
+    let keys: Vec<_> = s
+        .levels
+        .iter()
+        .map(|l| (l.key.as_str(), l.output.as_deref()))
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            ("level", None),
+            ("outputs.mains.level", Some("mains")),
+            ("outputs.sub.level", Some("sub"))
+        ]
+    );
+    assert_eq!(level(&e, "a", "level"), (-6.0, false));
+    e.ride("a", "level", -3.0).unwrap();
+    e.ride("a", "outputs.sub.level", -200.0).unwrap();
+    assert_eq!(level(&e, "a", "level"), (-3.0, true));
+    assert_eq!(
+        level(&e, "a", "outputs.sub.level"),
+        (f64::NEG_INFINITY, true)
+    );
+    assert_eq!(level(&e, "a", "outputs.mains.level"), (0.0, false));
+    let v = e.values("a").unwrap();
+    assert_eq!(v.level, -3.0);
+    // The show is as it was.
+    let def = e.show.find("a").unwrap().playback().unwrap().level;
+    assert_eq!(def, -6.0);
+}
+
+#[test]
+fn a_ride_takes_over_from_a_fade_and_a_later_fade_from_the_ride() {
+    let mut e = engine(RIDE_SHOW, 60.0);
+    e.start("a").unwrap();
+    e.advance(0.0).unwrap();
+    e.start("f").unwrap();
+    e.advance(2.0).unwrap();
+    assert_eq!(level(&e, "a", "level").0, -13.0);
+    e.ride("a", "level", -9.0).unwrap();
+    e.run_until_idle(10.0).unwrap();
+    // The fade still moved the send it wasn't ridden on, and left the ridden level alone.
+    assert_eq!(level(&e, "a", "level"), (-9.0, true));
+    assert_eq!(level(&e, "a", "outputs.sub.level"), (-30.0, false));
+    e.start("f").unwrap();
+    e.advance(10.0).unwrap();
+    assert!(!level(&e, "a", "level").1, "the new fade takes it over");
+    e.advance(14.0).unwrap();
+    assert_eq!(level(&e, "a", "level").0, -20.0);
+}
+
+#[test]
+fn rides_that_cant_be_are_refused() {
+    let mut e = engine(RIDE_SHOW, 60.0);
+    let refused = |e: &mut Engine, cue: &str, key: &str| e.ride(cue, key, 0.0).unwrap_err().0;
+    assert!(refused(&mut e, "a", "level").contains("isn't running"));
+    e.start("a").unwrap();
+    e.start("b").unwrap();
+    e.start("off").unwrap();
+    e.start("m").unwrap();
+    e.advance(1.0).unwrap();
+    assert!(
+        refused(&mut e, "b", "level").contains("isn't sounding"),
+        "pre-wait"
+    );
+    assert!(refused(&mut e, "m", "level").contains("isn't sounding"));
+    assert!(refused(&mut e, "off", "level").contains("disarmed"));
+    assert!(refused(&mut e, "a", "rate").contains("can't ride"));
+    assert!(refused(&mut e, "a", "outputs.mains.matrix.L.1").contains("can't ride"));
+    assert!(refused(&mut e, "a", "outputs.side.level").contains("has no"));
+    assert!(e.ride("a", "level", f64::NAN).is_err());
+    assert!(
+        e.status()
+            .iter()
+            .find(|s| s.cue == "b")
+            .unwrap()
+            .levels
+            .is_empty()
+    );
+}

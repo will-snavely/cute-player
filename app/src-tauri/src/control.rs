@@ -6,7 +6,7 @@
 //! about 30 times a second, `player-error` for problems. Display windows hear
 //! `video` (see video.rs).
 
-use crate::editing::{self, CueDetail};
+use crate::editing::{self, CueDetail, Db};
 use crate::video::{self, Shared};
 use cute_audio::output::{self, Output};
 use cute_audio::patch::{self, Follower};
@@ -15,7 +15,7 @@ use cute_engine::Runner;
 use cute_engine::edit::{Document, Edit};
 use cute_engine::show::{ContinueMode, Cue, CueKind, Show};
 use cute_engine::showfile::{SaveError, ShowFile};
-use cute_engine::{Event, EventKind};
+use cute_engine::{Engine, Event, EventKind};
 use cute_video::VideoOutput;
 use serde::Serialize;
 use std::collections::HashMap;
@@ -54,6 +54,13 @@ pub enum Command {
         list: String,
         cue: Option<String>,
     },
+    /// Ride a running cue's level live ("level" or "outputs.{output}.level"):
+    /// this playback only, not the show (see `Change::Keep`).
+    Ride {
+        cue: String,
+        key: String,
+        db: f64,
+    },
     /// Change the open show's cues (see `cute_engine::edit`): running cues
     /// play on as they started; edits apply from each cue's next start.
     Edit {
@@ -75,6 +82,8 @@ pub enum Command {
 /// What an edit command does.
 pub enum Change {
     Edit(Edit),
+    /// Store the levels ridden on a running cue in the cue (one undo).
+    Keep(String),
     Undo,
     Redo,
 }
@@ -323,6 +332,18 @@ struct RunView {
     stopping: bool,
     elapsed: f64,
     duration: Option<f64>,
+    /// A sounding cue's main level and send levels, to ride.
+    levels: Vec<LevelView>,
+}
+
+#[derive(Serialize, Clone)]
+struct LevelView {
+    /// "level" or "outputs.{output}.level": what `ride` takes.
+    key: String,
+    output: Option<String>,
+    db: Db,
+    /// Ridden, and not taken over by a fade since: what Keep stores.
+    ridden: bool,
 }
 
 #[derive(Serialize, Clone)]
@@ -483,6 +504,11 @@ fn handle(app: &AppHandle, shared: &Shared, live: &mut Option<Live>, command: Co
                 Command::Pause(id) => engine.pause(&id),
                 Command::Resume(id) => engine.resume(&id),
                 Command::Standby { list, cue } => engine.set_playhead(&list, cue.as_deref()),
+                // A fader moved just as its cue ended is nothing to report.
+                Command::Ride { cue, key, db } if engine.active().contains(&cue) => {
+                    engine.ride(&cue, &key, db)
+                }
+                Command::Ride { .. } => Ok(()),
                 Command::Open { .. }
                 | Command::Close
                 | Command::SetPatch { .. }
@@ -552,13 +578,10 @@ fn edited(app: &AppHandle, live: &mut Live, change: Change) -> Result<EditView, 
     let Editing { doc, .. } = &mut live.editing;
     let runner = &mut live.runner;
     match change {
-        Change::Edit(edit) => {
-            if let Some(tried) = doc.try_edit(&edit).map_err(|e| e.to_string())? {
-                runner
-                    .update_show(tried.show().clone())
-                    .map_err(|e| e.to_string())?;
-                doc.commit(tried);
-            }
+        Change::Edit(edit) => make_edit(doc, runner, &edit)?,
+        Change::Keep(cue) => {
+            let edit = keep(&runner.engine, doc.show(), &cue)?;
+            make_edit(doc, runner, &edit)?
         }
         Change::Undo => {
             if let Some(show) = doc.undo()
@@ -581,6 +604,44 @@ fn edited(app: &AppHandle, live: &mut Live, change: Change) -> Result<EditView, 
     let events = live.runner.sync();
     send_events(app, &events);
     Ok(edit_view(live))
+}
+
+/// Make an edit, if the engine takes the show it gives.
+fn make_edit(doc: &mut Document, runner: &mut Runner, edit: &Edit) -> Result<(), String> {
+    if let Some(tried) = doc.try_edit(edit).map_err(|e| e.to_string())? {
+        runner
+            .update_show(tried.show().clone())
+            .map_err(|e| e.to_string())?;
+        doc.commit(tried);
+    }
+    Ok(())
+}
+
+/// The edit that stores a running cue's ridden levels in it. (A send to the
+/// stand-in output of a show with none can't be stored.)
+fn keep(engine: &Engine, show: &Show, cue: &str) -> Result<Edit, String> {
+    let run = engine
+        .status()
+        .into_iter()
+        .find(|s| s.cue == cue)
+        .ok_or_else(|| format!("cue {cue:?} isn't running"))?;
+    let ridden = run.levels.into_iter().filter(|l| l.ridden);
+    let (mut level, mut sends) = (None, Vec::new());
+    for l in ridden {
+        match l.output {
+            None => level = Some(l.db),
+            Some(out) if show.output(&out).is_some() => sends.push((out, l.db)),
+            Some(_) => {}
+        }
+    }
+    if level.is_none() && sends.is_empty() {
+        return Err("no level of this cue has been ridden".to_string());
+    }
+    Ok(Edit::Levels {
+        cue: cue.to_string(),
+        level,
+        sends,
+    })
 }
 
 fn save(live: &mut Live, overwrite: bool) -> Result<EditView, SaveProblem> {
@@ -868,6 +929,16 @@ fn status(live: &Live) -> StatusView {
                 acting: s.acting,
                 stopping: s.stopping,
                 duration: s.duration,
+                levels: s
+                    .levels
+                    .into_iter()
+                    .map(|l| LevelView {
+                        key: l.key,
+                        output: l.output,
+                        db: Db(l.db),
+                        ridden: l.ridden,
+                    })
+                    .collect(),
             })
             .collect(),
         followers: live

@@ -198,6 +198,19 @@ export interface Run {
   /** Seconds into the action: negative during the pre-wait. */
   elapsed: number;
   duration: number | null;
+  /** A sounding cue's main level and send levels now, to ride (empty otherwise). */
+  levels: LiveLevel[];
+}
+
+/** One of a running cue's levels, as it is now. */
+export interface LiveLevel {
+  /** "level" or "outputs.{output}.level": what `ride` takes. */
+  key: string;
+  /** The output, for a send level. */
+  output: string | null;
+  db: Level;
+  /** Ridden, and not taken over by a fade since: what Keep stores. */
+  ridden: boolean;
 }
 
 /** Another interface, kept in time with the main one. */
@@ -340,6 +353,11 @@ export const player = {
   pause: (cue: string) => invoke<void>("pause", { cue }),
   resume: (cue: string) => invoke<void>("resume", { cue }),
   standby: (list: string, cue: string | null) => invoke<void>("standby", { list, cue }),
+  /** Ride a running cue's level live: this playback only, not the show. */
+  ride: (cue: string, key: string, db: Level) =>
+    invoke<void>("ride", { cue, key, db: db === "-inf" ? null : db }),
+  /** Store the levels ridden on a running cue in the cue: an edit like any. */
+  keepLevels: (cue: string) => invoke<EditView>("keep_levels", { cue }),
   displayPatch: () => invoke<DisplayPatchView>("display_patch"),
   /** null: place displays by the show's monitor names. */
   setDisplayPatch: (patch: DisplayPatch | null) =>

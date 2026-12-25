@@ -238,6 +238,16 @@ Open a show (or drop it on the window), and run it:
   and redone (also after changing the device patch), and a dot by the show's
   title marks unsaved ones; opening another show, reloading, closing or
   quitting asks to save them first.
+- **Riding levels:** a running sound cue's **Levels** button (in Running)
+  opens faders for its main level and each send level. Moving one changes
+  that playback only, live, never the show; it works with the Edit lock on,
+  as it's a show control. A ridden level takes over from a fade moving it
+  (the fade still moves the rest), and a later fade takes over from the
+  ride. Matrix crosspoints stay as the cue has them. **Keep** stores the
+  levels ridden (marked in amber) in the cue: an edit like any other, so it
+  needs the lock off, is undone with Ctrl+Z and written by Save. Levels a
+  fade has moved but nobody rode aren't kept. With a fader focused, Space
+  still GOes and ↑ ↓ still move the standby.
 - **Saving** writes the show file as cute writes it (`io.dumps`: YAML or
   JSON as it was, every field kept, even ones the player doesn't read;
   comments and layout aren't kept). The file as it was is kept as

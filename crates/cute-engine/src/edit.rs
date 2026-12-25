@@ -36,6 +36,15 @@ pub enum Edit {
         cue: String,
         sends: Vec<(String, SendEdit)>,
     },
+    /// Set a cue's main level and some of its send levels (dB; -inf is
+    /// silent), each send keeping its matrix as written (one undo). A send
+    /// not written yet is added: with no `outputs`, that's the show's first
+    /// output, which the cue plays to already.
+    Levels {
+        cue: String,
+        level: Option<f64>,
+        sends: Vec<(String, f64)>,
+    },
 }
 
 /// A send: its level, and which file channels reach which output channels.
@@ -279,6 +288,35 @@ pub fn apply(doc: &mut Value, show: &Show, edit: &Edit) -> Result<()> {
                 }
             }
             set_in(map, &path, Value::Mapping(all), cue)
+        }
+        Edit::Levels { cue, level, sends } => {
+            for (output, _) in sends {
+                check_output(show, output)?;
+            }
+            let found = show
+                .find(cue)
+                .ok_or_else(|| EditError(format!("no cue {cue:?}")))?;
+            if found.playback().is_none() {
+                return Err(EditError(format!("{} has no sound", found.label())));
+            }
+            let map = cue_mapping(doc, show, cue)?;
+            if let Some(db) = level {
+                set_in(map, &["level".to_string()], level_value(*db), cue)?;
+            }
+            for (output, db) in sends {
+                // Written as {level, matrix}: just its level; else the send is its level.
+                let written_whole = key_of(map, "outputs")
+                    .and_then(|k| map.get(&k))
+                    .and_then(|o| o.as_mapping())
+                    .and_then(|o| key_of(o, output).and_then(|k| o.get(&k)))
+                    .is_some_and(Value::is_mapping);
+                let mut at = vec!["outputs".to_string(), output.clone()];
+                if written_whole {
+                    at.push("level".to_string());
+                }
+                set_in(map, &at, level_value(*db), cue)?;
+            }
+            Ok(())
         }
         Edit::Send { cue, output, send } => {
             check_output(show, output)?;
@@ -625,6 +663,57 @@ cue_lists:
         // A field the player doesn't read is there to show.
         assert_eq!(d.cue_field("a", "file").unwrap(), "a.wav");
         assert!(d.cue_field("a", "notes").is_none());
+    }
+
+    #[test]
+    fn levels_keep_each_sends_matrix_in_one_undo() {
+        let mut d = doc();
+        d.apply(&Edit::Send {
+            cue: "a".into(),
+            output: "fx".into(),
+            send: Some(SendEdit {
+                level: 0.0,
+                matrix: Some(vec![("1".into(), vec![(1, -3.0)])]),
+            }),
+        })
+        .unwrap();
+        d.apply(&Edit::Levels {
+            cue: "a".into(),
+            level: Some(-2.5),
+            sends: vec![("mains".into(), -4.0), ("fx".into(), f64::NEG_INFINITY)],
+        })
+        .unwrap();
+        let a = &d.value()["cue_lists"][0]["cues"][0];
+        assert_eq!(a["level"], -2.5);
+        assert_eq!(a["outputs"]["mains"], -4);
+        assert_eq!(a["outputs"]["fx"]["level"], "-inf");
+        assert_eq!(a["outputs"]["fx"]["matrix"]["1"][1], -3);
+        d.undo();
+        let a = &d.value()["cue_lists"][0]["cues"][0];
+        assert_eq!(
+            (a["level"].clone(), a["outputs"]["mains"].clone()),
+            (Value::from(-6), Value::from(0))
+        );
+
+        // A cue playing to the first output by default gets that send written.
+        let id = match &d.show().find("g").unwrap().kind {
+            CueKind::Group { cues, .. } => cues[0].id.clone(),
+            _ => unreachable!(),
+        };
+        d.apply(&Edit::Levels {
+            cue: id.clone(),
+            level: None,
+            sends: vec![("mains".into(), -9.0)],
+        })
+        .unwrap();
+        assert_eq!(d.cue_field(&id, "outputs").unwrap()["mains"], -9);
+        assert!(d.cue_field(&id, "level").is_none());
+        let not_sound = Edit::Levels {
+            cue: "f".into(),
+            level: Some(0.0),
+            sends: vec![],
+        };
+        assert!(d.apply(&not_sound).unwrap_err().0.contains("has no sound"));
     }
 
     #[test]

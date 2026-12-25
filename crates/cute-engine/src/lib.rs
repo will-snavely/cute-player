@@ -20,6 +20,8 @@ pub mod script;
 pub mod show;
 pub mod showfile;
 
-pub use engine::{Engine, EngineError, Event, EventKind, Look, MediaInfo, RunStatus, Values};
+pub use engine::{
+    Engine, EngineError, Event, EventKind, LiveLevel, Look, MediaInfo, RunStatus, Values,
+};
 pub use runner::{CueOutput, Cx, Runner};
 pub use show::{LoadError, Show, load_file, load_str};

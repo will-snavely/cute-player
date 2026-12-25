@@ -571,6 +571,9 @@ fn parse_duration_text(text: &str) -> std::result::Result<f64, String> {
     plain(t).ok_or_else(bad)
 }
 
+/// The loudest level a show can have, in dB.
+pub const MAX_LEVEL: f64 = 24.0;
+
 /// A level in dB: -6, "-6dB", "-inf". Above +24 dB is refused.
 pub fn parse_level(value: &Value) -> std::result::Result<f64, String> {
     let db = match value {
@@ -590,7 +593,7 @@ pub fn parse_level(value: &Value) -> std::result::Result<f64, String> {
     if db.is_nan() || db == f64::INFINITY {
         return Err("a level must be a number of dB or -inf".into());
     }
-    if db > 24.0 {
+    if db > MAX_LEVEL {
         return Err(format!(
             "{db} dB is above the +24 dB limit; levels are in dB (0 = unity gain), not percent"
         ));
