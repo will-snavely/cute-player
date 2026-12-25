@@ -230,6 +230,15 @@ export function Inspector({
           field={field}
         />
       )}
+      {detail.code !== null && (
+        <div className="inspector-script">
+          <div className="inspector-subhead">Script (Luau)</div>
+          <pre className="script-code" aria-label="Script">
+            {detail.code || "(empty)"}
+          </pre>
+          <div className="muted">Read-only here: edit scripts in cute's editor.</div>
+        </div>
+      )}
       </div>
     </section>
   );

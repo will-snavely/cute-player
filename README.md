@@ -7,7 +7,7 @@ show file, press GO.
 [RUNTIME.md](https://github.com/will-snavely/cute/blob/main/RUNTIME.md) and
 passes all of cute's conformance cases. Audio cues play, from the command
 line and the desktop app; the desktop app shows video and image cues.
-Lighting runs on time but isn't output yet.
+Script cues run, sandboxed. Lighting runs on time but isn't output yet.
 
 ## Goals
 
@@ -24,7 +24,7 @@ Lighting runs on time but isn't output yet.
 
 | Path | What |
 |---|---|
-| `crates/cute-engine` | Show loader and cue engine. No audio, no UI: it decides what happens when, and how loud. Also the `Runner`, which hands the engine's events to outputs, editing a show with undo (`edit`), and reading and saving show files as cute writes them (`showfile`). |
+| `crates/cute-engine` | Show loader and cue engine. No audio, no UI: it decides what happens when, and how loud. Also the `Runner`, which hands the engine's events to outputs, editing a show with undo (`edit`), reading and saving show files as cute writes them (`showfile`), and the script cue sandbox (`script`, Luau through mlua). |
 | `crates/cute-audio` | Decoding (symphonia), the real-time mixer, device output (cpal), and `AudioOutput`, which plays audio cues (and videos' sound). Also the device patch and keeping several interfaces in time (`patch`, shared by the app and the command line), patch files (`patch_file`), finding and loading a show's media, and reading video lengths. |
 | `crates/cute-video` | `VideoOutput`, which plays video and image cues by telling a renderer what to show and when. |
 | `crates/cute-player-cli` | The `cute-player` command. |
@@ -34,14 +34,40 @@ Lighting runs on time but isn't output yet.
 ### Outputs
 
 The engine runs every cue's timing: waits, continues, fades, groups,
-stops. Anything a cue does beyond that (making sound, and later showing
-video, sending lighting or running a script) is done by an **output**: a
+stops, and script cues (which only drive the show). Anything a cue does
+beyond that (making sound, showing video, and later sending lighting) is
+done by an **output**: a
 `CueOutput` added to the `Runner`. An output says which cues it plays, gets
 their events (start, action, end, stopped, paused, resumed) as the engine
 makes them, and can end a cue when it has played out. Audio and video are
 the outputs so far (a video cue has both: audio plays its sound, video its
 picture); cues no output plays still run on time, and are listed before the
 show.
+
+### Script cues
+
+A script cue runs a short [Luau](https://luau.org) program when its action
+starts (RUNTIME.md §4.4): it can GO, start, stop, pause and resume cues,
+move a playhead, ask what's running, and pick at random. The engine runs it
+itself, at once and in no show time, so its calls land exactly as start and
+stop cues' do. A show file is passed around like a document, so a script
+gets nothing else:
+
+- a new Luau state for every run, holding only §4.4's allowlist: no files,
+  network, processes, clock, `loadstring`, `getfenv`, `debug` or player
+  internals; nothing carries over between runs;
+- at most 16 MB of memory, and about 10 ms of work, counted by Luau's
+  interrupt (loop back-edges, calls and string matching), with a 250 ms
+  wall-clock backstop; past the limit every interrupt fails, so `pcall`
+  can't outlast it;
+- an error (or a limit) ends that script only: what it did stands, the
+  show goes on, and the app shows the message with the cue and line.
+
+Every script must compile before the show: a show whose script doesn't is
+refused at load, naming the cue and line. `show.log` and `print` go to the
+event log. The inspector shows a script read-only; edit scripts in cute's
+editor. Building without the `scripts` feature of `cute-engine` leaves Luau
+out; such a build refuses shows with script cues.
 
 ### How sound is played
 

@@ -84,6 +84,8 @@ export interface CueDetail {
   /** For cues with sound (audio, video). */
   sound: SoundDetail | null;
   fade: FadeDetail | null;
+  /** A script cue's code, read-only here (scripts are edited in cute's editor). */
+  code: string | null;
 }
 
 /** A fade cue's fields; a target that's null isn't faded. */
@@ -219,7 +221,9 @@ export interface CueEvent {
   at: number;
   cue: string | null;
   list: string | null;
-  kind: "start" | "action" | "end" | "stopped" | "paused" | "resumed" | "playhead";
+  kind: "start" | "action" | "end" | "stopped" | "paused" | "resumed" | "playhead" | "log" | "error";
+  /** A script's log output, or its error message (naming the cue and line). */
+  text: string | null;
 }
 
 export interface Device {

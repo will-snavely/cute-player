@@ -258,7 +258,14 @@ pub enum CueKind {
         up: Option<f64>,
         down: Option<f64>,
     },
+    /// A Luau script that drives the show (RUNTIME.md §4.4).
+    Script {
+        code: String,
+    },
 }
+
+/// The longest a script cue's code may be, in characters.
+pub const SCRIPT_MAX_LENGTH: usize = 65536;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GroupMode {
@@ -399,11 +406,29 @@ impl CueKind {
             CueKind::Video { .. } => "video",
             CueKind::Image { .. } => "image",
             CueKind::Light { .. } => "light",
+            CueKind::Script { .. } => "script",
         }
     }
 }
 
 impl Show {
+    /// A note naming the show's script cues, if it has any: they decide at
+    /// run time, so the operator should know of them (RUNTIME.md §8).
+    pub fn script_note(&self) -> Option<String> {
+        let scripts: Vec<String> = self
+            .walk()
+            .into_iter()
+            .filter(|c| matches!(c.kind, CueKind::Script { .. }))
+            .map(Cue::label)
+            .collect();
+        (!scripts.is_empty()).then(|| {
+            format!(
+                "script cues decide what happens at run time: {}",
+                scripts.join(", ")
+            )
+        })
+    }
+
     /// Every cue, depth first, including those inside groups.
     pub fn walk(&self) -> Vec<&Cue> {
         fn add<'a>(cues: &'a [Cue], out: &mut Vec<&'a Cue>) {
@@ -1205,6 +1230,17 @@ impl Loader {
                 up: obj.duration("up")?,
                 down: obj.duration("down")?,
             },
+            "script" => {
+                obj.choice("language", &[("luau", ())], ())?;
+                let code = obj.text_or("code", "")?;
+                if code.chars().count() > SCRIPT_MAX_LENGTH {
+                    return obj.err(
+                        "code",
+                        format!("is longer than {SCRIPT_MAX_LENGTH} characters"),
+                    );
+                }
+                CueKind::Script { code }
+            }
             other => return fail(format!("{at}: unknown cue type {other:?}")),
         };
 

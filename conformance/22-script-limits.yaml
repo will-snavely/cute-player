@@ -1,0 +1,29 @@
+name: a script that runs forever is stopped, even inside pcall, and the show goes on
+show:
+  cute: 1
+  cue_lists:
+    - id: main
+      cues:
+        - type: script
+          id: x
+          continue: auto_continue
+          code: |
+            show.start("z")
+            while true do
+              pcall(function() while true do end end)
+            end
+        - {type: memo, id: y}
+        - {type: memo, id: z}
+script:
+  - {at: 0, start: x}
+expect:
+  - {at: 0, cue: x, event: start}
+  - {at: 0, cue: x, event: action}
+  - {at: 0, cue: z, event: start}
+  - {at: 0, cue: x, event: error}
+  - {at: 0, cue: x, event: end}
+  - {at: 0, cue: y, event: start}
+  - {at: 0, cue: z, event: action}
+  - {at: 0, cue: z, event: end}
+  - {at: 0, cue: y, event: action}
+  - {at: 0, cue: y, event: end}

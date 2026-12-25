@@ -195,6 +195,11 @@ pub fn matches(expected: &Value, actual: &Event) -> bool {
     match &actual.kind {
         EventKind::Values(v) => text("cue") == actual.cue.as_deref() && values_match(e, v),
         EventKind::Look(l) => text("cue") == actual.cue.as_deref() && look_match(e, l),
+        EventKind::Log(log) => {
+            e.len() == 4 && text("cue") == actual.cue.as_deref() && text("text") == Some(log)
+        }
+        // The message differs between players: it isn't compared (§10).
+        EventKind::Error(_) => e.len() == 3 && text("cue") == actual.cue.as_deref(),
         EventKind::Playhead => {
             e.len() == 4
                 && text("list") == actual.list.as_deref()

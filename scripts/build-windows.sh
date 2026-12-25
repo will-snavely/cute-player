@@ -12,6 +12,11 @@ if [ "${1:-}" = "--app" ]; then
 fi
 target=x86_64-pc-windows-gnu
 rustup target add "$target" >/dev/null
+# Luau (script cues) is C++: link its runtime into the exe, so it doesn't
+# need mingw's libstdc++-6.dll beside it. (Luau's build doesn't watch this:
+# a build made without it needs `cargo clean -p mlua-sys --release --target
+# x86_64-pc-windows-gnu` once.)
+export CXXSTDLIB_x86_64_pc_windows_gnu="static:-bundle=stdc++"
 cargo build --release --target "$target" -p cute-player-cli
 built=("target/$target/release/cute-player.exe")
 if [ "$app" = 1 ]; then

@@ -97,6 +97,9 @@ fn describe(show: &Show, event: &Event) -> Option<String> {
         EventKind::Playhead => {
             format!("standby  {}", cue.unwrap_or_else(|| "(end of list)".into()))
         }
+        EventKind::Log(text) => format!("log      {}: {text}", cue?),
+        // The message names the cue and line.
+        EventKind::Error(message) => format!("ERROR    {message}"),
         EventKind::Action | EventKind::Values(_) | EventKind::Look(_) => return None,
     };
     Some(format!("{:>9.3}  {text}", event.at))
@@ -332,7 +335,7 @@ pub fn run(path: &Path, args: &[&str]) -> ExitCode {
         let engine = engine_for(show, &media).map_err(|e| e.to_string())?;
         let (audio, out, mut followers) = interfaces.play(media.clips);
         let mut runner = Runner::new(engine).with(Box::new(audio));
-        for line in runner.unplayed() {
+        for line in runner.unplayed().into_iter().chain(shown.script_note()) {
             println!("  note: {line}");
         }
         let lookahead = number(&opts, "lookahead")?.unwrap_or(0.05);

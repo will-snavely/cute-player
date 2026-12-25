@@ -53,11 +53,17 @@ pub enum EventKind {
     Playhead,
     Values(Box<Values>),
     Look(Look),
+    /// A script cue's `show.log` or `print` output (§4.4).
+    Log(String),
+    /// A script cue's script failed or reached a limit: the message names the cue and line.
+    Error(String),
 }
 
 impl EventKind {
     pub fn name(&self) -> &'static str {
         match self {
+            EventKind::Log(_) => "log",
+            EventKind::Error(_) => "error",
             EventKind::Start => "start",
             EventKind::Action => "action",
             EventKind::End => "end",
@@ -387,6 +393,12 @@ impl Engine {
             }
         }
         engine.media = infos;
+        // Every script must compile before the show (§8).
+        for cue in engine.show.walk() {
+            if let CueKind::Script { code } = &cue.kind {
+                check_script(code, &cue.label())?;
+            }
+        }
         Ok(engine)
     }
 
@@ -1174,8 +1186,39 @@ impl Engine {
             CueKind::Light { duration, up, down } => {
                 self.end_after(run, up.unwrap_or(*duration).max(down.unwrap_or(*duration)))
             }
+            CueKind::Script { code } => {
+                if armed {
+                    self.run_script(&id, code, &cue.label());
+                }
+                // The script may have stopped or restarted its own cue.
+                if self.is_active(run) {
+                    self.end_after(run, 0.0);
+                }
+            }
         }
         Ok(())
+    }
+
+    /// Run a script cue's script (§4.4). An error ends the script, not the show.
+    #[cfg(feature = "scripts")]
+    fn run_script(&mut self, id: &str, code: &str, label: &str) {
+        let result = crate::script::run(
+            code,
+            label,
+            &mut ScriptHost {
+                engine: self,
+                cue: id.to_string(),
+            },
+        );
+        if let Err(message) = result {
+            self.emit(EventKind::Error(message), Some(id), None);
+        }
+    }
+
+    #[cfg(not(feature = "scripts"))]
+    fn run_script(&mut self, id: &str, _code: &str, label: &str) {
+        let message = format!("{label}: this build can't run scripts");
+        self.emit(EventKind::Error(message), Some(id), None);
     }
 
     fn end_after(&mut self, run: RunId, duration: f64) {
@@ -2083,5 +2126,123 @@ impl Engine {
         runs.into_iter()
             .filter(|&r| !self.runs[r].params.is_empty())
             .collect()
+    }
+}
+
+// --- Script cues (§4.4) -------------------------------------------------------------
+
+#[cfg(feature = "scripts")]
+fn check_script(code: &str, label: &str) -> Result<()> {
+    crate::script::check(code, label)
+        .map_err(|e| EngineError(format!("{label}: the script doesn't compile: {e}")))
+}
+
+#[cfg(not(feature = "scripts"))]
+fn check_script(_code: &str, label: &str) -> Result<()> {
+    Err(EngineError(format!(
+        "{label}: this build can't run scripts"
+    )))
+}
+
+/// The `show` table of a script cue's run: the engine, acting at the
+/// current time, as start, stop and pause cues do.
+#[cfg(feature = "scripts")]
+struct ScriptHost<'a> {
+    engine: &'a mut Engine,
+    cue: String,
+}
+
+#[cfg(feature = "scripts")]
+impl ScriptHost<'_> {
+    fn list(&self, id: &str) -> std::result::Result<(), String> {
+        if self.engine.is_list(id) {
+            Ok(())
+        } else {
+            Err(format!("no cue list {id:?}"))
+        }
+    }
+
+    fn target(&self, id: &str) -> std::result::Result<(), String> {
+        if self.engine.is_list(id) || self.engine.cues.contains_key(id) {
+            Ok(())
+        } else {
+            Err(format!("no cue or cue list {id:?}"))
+        }
+    }
+}
+
+#[cfg(feature = "scripts")]
+impl crate::script::Host for ScriptHost<'_> {
+    fn go(&mut self, list: &str) -> std::result::Result<(), String> {
+        self.list(list)?;
+        self.engine.go(list).map_err(|e| e.0)
+    }
+
+    fn start(&mut self, id: &str) -> std::result::Result<(), String> {
+        self.target(id)?;
+        self.engine.start(id).map_err(|e| e.0)
+    }
+
+    fn stop(&mut self, id: &str) -> std::result::Result<(), String> {
+        self.target(id)?;
+        self.engine.stop(id).map_err(|e| e.0)
+    }
+
+    fn pause(&mut self, id: &str) -> std::result::Result<(), String> {
+        self.target(id)?;
+        self.engine.pause(id).map_err(|e| e.0)
+    }
+
+    fn resume(&mut self, id: &str) -> std::result::Result<(), String> {
+        self.target(id)?;
+        self.engine.resume(id).map_err(|e| e.0)
+    }
+
+    fn standby(&mut self, list: &str, cue: Option<&str>) -> std::result::Result<(), String> {
+        self.list(list)?;
+        if let Some(cue) = cue
+            && self.engine.places.get(cue).map(|p| p.list.as_str()) != Some(list)
+        {
+            return Err(format!("no cue {cue:?} in cue list {list:?}"));
+        }
+        self.engine.set_playhead(list, cue).map_err(|e| e.0)
+    }
+
+    fn state(&mut self, id: &str) -> std::result::Result<&'static str, String> {
+        if !self.engine.cues.contains_key(id) {
+            return Err(format!("no cue {id:?}"));
+        }
+        Ok(match self.engine.active_run(id) {
+            None => "idle",
+            Some(run) if self.engine.paused(self.engine.runs[run].clock) => "paused",
+            Some(run) if self.engine.runs[run].acting => "running",
+            Some(_) => "waiting",
+        })
+    }
+
+    fn cues(&mut self, id: &str) -> std::result::Result<Vec<String>, String> {
+        let cues = if let Some(list) = self.engine.show.cue_lists.iter().find(|l| l.id == id) {
+            &list.cues
+        } else {
+            match self.engine.cues.get(id).map(|c| &c.kind) {
+                Some(CueKind::Group { cues, .. }) => cues,
+                _ => return Err(format!("no group or cue list {id:?}")),
+            }
+        };
+        Ok(cues.iter().map(|c| c.id.clone()).collect())
+    }
+
+    fn log(&mut self, text: &str) {
+        let cue = self.cue.clone();
+        self.engine
+            .emit(EventKind::Log(text.to_string()), Some(&cue), None);
+    }
+
+    fn random(&mut self) -> f64 {
+        // 53 random bits, as a fraction.
+        let n = 1usize << 31;
+        let hi = self.engine.random(n) as f64;
+        let lo = self.engine.random(n) as f64;
+        (hi * n as f64 + lo) / (n as f64 * n as f64)
     }
 }

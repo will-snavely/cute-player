@@ -279,7 +279,15 @@ export default function App() {
         if (e.kind === "action" || e.kind === "playhead" || !e.cue) return;
         const s = showRef.current;
         const row = s?.lists.flatMap((l) => l.cues).find((c) => c.id === e.cue);
-        setLog((l) => [...l.slice(-199), `${clock(e.at)}  ${e.kind.padEnd(8)} ${label(row, e.cue!)}`]);
+        // A script error's text already names the cue (and line); the show goes on.
+        if (e.kind === "error") notify(`Script error: ${e.text}`);
+        const line =
+          e.kind === "error"
+            ? e.text
+            : e.kind === "log"
+              ? `${label(row, e.cue!)}: ${e.text}`
+              : label(row, e.cue!);
+        setLog((l) => [...l.slice(-199), `${clock(e.at)}  ${e.kind.padEnd(8)} ${line}`]);
       }),
     ];
     return () => off.forEach((p) => p.then((f) => f()));

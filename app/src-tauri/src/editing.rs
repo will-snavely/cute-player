@@ -150,6 +150,8 @@ pub struct CueDetail {
     /// For cues with sound (audio, video).
     pub sound: Option<SoundDetail>,
     pub fade: Option<FadeDetail>,
+    /// A script cue's code, shown read-only (scripts are edited in cute's editor).
+    pub code: Option<String>,
 }
 
 /// A fade cue's fields: how it moves, and what it moves its target to
@@ -318,5 +320,9 @@ pub fn detail(doc: &Document, media: &LoadedMedia, id: &str) -> Result<CueDetail
         target,
         sound,
         fade,
+        code: match &cue.kind {
+            CueKind::Script { code } => Some(code.clone()),
+            _ => None,
+        },
     })
 }

@@ -7,9 +7,16 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
+[features]
+default = ["scripts"]
+# Script cues (RUNTIME.md §4.4), run in Luau. Without it, a show with script
+# cues is refused at load.
+scripts = ["dep:mlua"]
+
 [dependencies]
 serde_yaml_ng.workspace = true
 serde_json = "1"
+mlua = { version = "0.12", features = ["luau", "vendored"], optional = true }
 
 [lints]
 workspace = true

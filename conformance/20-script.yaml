@@ -1,0 +1,43 @@
+name: a script's calls take effect at once, in call order
+show:
+  cute: 1
+  cue_lists:
+    - id: main
+      cues:
+        - type: script
+          id: s
+          code: |
+            show.log(show.state("a"))
+            show.start("a")
+            show.log(show.state("a"))
+            show.start("b")
+            show.stop("a")
+            show.log(show.state("a"), #show.cues("g"))
+            for _, id in ipairs(show.cues("g")) do
+              show.log(id)
+            end
+        - {type: wait, id: a, duration: 5}
+        - {type: wait, id: b, duration: 2, pre_wait: 1}
+        - type: group
+          id: g
+          cues:
+            - {type: memo, id: g1}
+            - {type: memo, id: g2}
+script:
+  - {at: 0, go: main}
+expect:
+  - {at: 0, cue: s, event: start}
+  - {at: 0, list: main, event: playhead, cue: a}
+  - {at: 0, cue: s, event: action}
+  - {at: 0, cue: s, event: log, text: idle}
+  - {at: 0, cue: a, event: start}
+  # a's action is due, but comes after the script: it's still in its pre-wait
+  - {at: 0, cue: s, event: log, text: waiting}
+  - {at: 0, cue: b, event: start}
+  - {at: 0, cue: a, event: stopped}
+  - {at: 0, cue: s, event: log, text: "idle\t2"}
+  - {at: 0, cue: s, event: log, text: g1}
+  - {at: 0, cue: s, event: log, text: g2}
+  - {at: 0, cue: s, event: end}
+  - {at: 1, cue: b, event: action}
+  - {at: 3, cue: b, event: end}

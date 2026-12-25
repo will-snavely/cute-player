@@ -6,6 +6,7 @@
 //! - [`conformance`]: runs cute's conformance cases against the engine.
 //! - [`edit`]: changing a show's cues in its document, with undo.
 //! - [`showfile`]: reading a show file to edit, and saving it as cute writes it.
+//! - `script` (feature `scripts`): script cues, run in a Luau sandbox.
 //!
 //! No audio here: the engine says what should sound and how loud; outputs
 //! (cute-audio's, for sound) play it.
@@ -14,6 +15,8 @@ pub mod conformance;
 pub mod edit;
 pub mod engine;
 pub mod runner;
+#[cfg(feature = "scripts")]
+pub mod script;
 pub mod show;
 pub mod showfile;
 

@@ -522,6 +522,27 @@ tr.inspected td {
 .inspector-body > * {
   min-width: 0;
 }
+.inspector-script {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+.inspector-subhead {
+  font-weight: 600;
+}
+.script-code {
+  margin: 0;
+  padding: 0.4rem 0.6rem;
+  max-height: 14rem;
+  overflow: auto;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.45;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 4px;
+  white-space: pre;
+}
 .inspector td,
 .inspector th {
   white-space: normal;

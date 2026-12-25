@@ -1,0 +1,49 @@
+name: a script error ends that script only, and what it did stands
+show:
+  cute: 1
+  cue_lists:
+    - id: main
+      cues:
+        - type: script
+          id: s
+          code: |
+            show.standby("main", "c")
+            show.go("main")
+            show.start("nope")
+            show.log("not reached")
+        - {type: memo, id: b}
+        - {type: memo, id: c}
+        - {type: script, id: d, armed: false, code: 'show.start("b")'}
+        - type: script
+          id: e
+          code: |
+            local ok = pcall(show.start, "nope")
+            show.log(tostring(ok))
+            error("boom")
+script:
+  - {at: 0, go: main}
+  - {at: 1, start: d}
+  - {at: 2, start: e}
+expect:
+  - {at: 0, cue: s, event: start}
+  - {at: 0, list: main, event: playhead, cue: b}
+  - {at: 0, cue: s, event: action}
+  # standby, then GO: c starts and the playhead moves past it
+  - {at: 0, list: main, event: playhead, cue: c}
+  - {at: 0, cue: c, event: start}
+  - {at: 0, list: main, event: playhead, cue: d}
+  # show.start("nope") is an error: the script stops there, the cue ends
+  - {at: 0, cue: s, event: error}
+  - {at: 0, cue: s, event: end}
+  - {at: 0, cue: c, event: action}
+  - {at: 0, cue: c, event: end}
+  # a disarmed script cue doesn't run its script
+  - {at: 1, cue: d, event: start}
+  - {at: 1, cue: d, event: action}
+  - {at: 1, cue: d, event: end}
+  # pcall catches an error from show, as it does any error
+  - {at: 2, cue: e, event: start}
+  - {at: 2, cue: e, event: action}
+  - {at: 2, cue: e, event: log, text: "false"}
+  - {at: 2, cue: e, event: error}
+  - {at: 2, cue: e, event: end}

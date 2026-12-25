@@ -310,6 +310,8 @@ struct EventView {
     cue: Option<String>,
     list: Option<String>,
     kind: &'static str,
+    /// A script's log output, or its error message (naming the cue and line).
+    text: Option<String>,
 }
 
 #[derive(Serialize, Clone)]
@@ -771,6 +773,7 @@ fn open_source(
         video::close_windows(app);
     }
     view.warnings.extend(runner.unplayed());
+    view.warnings.extend(runner.engine.show.script_note());
     Ok((runner, output, followers, first_list, view))
 }
 
@@ -822,32 +825,21 @@ fn rows(cues: &[Cue], depth: usize, media: &LoadedMedia) -> Vec<CueView> {
     out
 }
 
-fn kind_name(kind: &EventKind) -> &'static str {
-    match kind {
-        EventKind::Start => "start",
-        EventKind::Action => "action",
-        EventKind::End => "end",
-        EventKind::Stopped => "stopped",
-        EventKind::Paused => "paused",
-        EventKind::Resumed => "resumed",
-        EventKind::Playhead => "playhead",
-        EventKind::Values(_) => "values",
-        EventKind::Look(_) => "look",
-    }
-}
-
 fn send_events(app: &AppHandle, events: &[Event]) {
     for e in events {
-        if matches!(e.kind, EventKind::Values(_) | EventKind::Look(_)) {
-            continue;
-        }
+        let text = match &e.kind {
+            EventKind::Values(_) | EventKind::Look(_) => continue,
+            EventKind::Log(text) | EventKind::Error(text) => Some(text.clone()),
+            _ => None,
+        };
         let _ = app.emit(
             "cue-event",
             EventView {
                 at: e.at,
                 cue: e.cue.clone(),
                 list: e.list.clone(),
-                kind: kind_name(&e.kind),
+                kind: e.kind.name(),
+                text,
             },
         );
     }
