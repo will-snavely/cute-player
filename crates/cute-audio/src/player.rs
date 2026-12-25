@@ -270,11 +270,29 @@ impl LoadedMedia {
 
 /// Decode every sound the show plays, and measure its videos. Errors name the cue and file.
 pub fn load_media(show: &Show, files: &MediaFiles) -> Result<LoadedMedia, Vec<String>> {
+    load_more_media(show, files, &LoadedMedia::default())
+}
+
+/// As `load_media`, keeping what `known` has loaded already (by cue id): only
+/// cues it hasn't got are decoded. Cues it has that the show hasn't are kept.
+pub fn load_more_media(
+    show: &Show,
+    files: &MediaFiles,
+    known: &LoadedMedia,
+) -> Result<LoadedMedia, Vec<String>> {
     let mut decoded: HashMap<PathBuf, Option<Arc<Clip>>> = HashMap::new();
-    let mut media = LoadedMedia::default();
+    let mut media = known.clone();
     let mut errors = Vec::new();
     for cue in show.walk() {
         let Some(m) = cue.media() else { continue };
+        let loaded = if cue.playback().is_some() {
+            known.clips.contains_key(&cue.id) || known.lengths.contains_key(&cue.id)
+        } else {
+            known.pictures.contains_key(&cue.id)
+        };
+        if loaded {
+            continue;
+        }
         let path = show.media_path(m);
         let file = match files.resolve(&path) {
             Ok(file) => file,

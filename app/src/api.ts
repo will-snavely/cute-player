@@ -182,6 +182,8 @@ export interface EditView {
   changed: boolean;
   can_undo: boolean;
   can_redo: boolean;
+  /** The cue just added (add_cue), to select. */
+  added?: string | null;
 }
 
 /** Why the show wasn't saved (save_show's error). */
@@ -387,6 +389,12 @@ export const player = {
   /** Running cues play on as they started; an edit applies from a cue's next start. */
   edit: (edit: EditRequest) => invoke<EditView>("edit_cue", { edit }),
   cueDetail: (cue: string) => invoke<CueDetail>("cue_detail", { cue }),
+  /** Add a cue after `after` (or at the end of `list`); `file` for audio, video and image cues.
+   * Not while cues run. The view's `added` is the new cue. */
+  addCue: (list: string, after: string | null, kind: string, file: string | null) =>
+    invoke<EditView>("add_cue", { list, after, kind, file }),
+  /** Delete a cue (a group with its cues); refused while others point at it, or while cues run. */
+  deleteCue: (cue: string) => invoke<EditView>("delete_cue", { cue }),
   undo: () => invoke<EditView>("undo_edit"),
   redo: () => invoke<EditView>("redo_edit"),
   /** Write the show file; `overwrite` even if it changed on disk. Fails with a SaveProblem. */

@@ -5,9 +5,9 @@
 //! A cue is found by its id in the loaded show, then at the same place in
 //! the document (the show keeps the document's order, one cue for one), so
 //! cues without an id in the file (given one when loaded) can be edited too.
-//! Edits change fields, never which cues there are or where.
+//! Most edits change fields; `Insert` and `Delete` change which cues there are.
 
-use crate::show::{Cue, Matrix, Show};
+use crate::show::{Cue, CueKind, Matrix, Show, Trigger};
 use serde_yaml_ng::{Mapping, Value};
 use std::fmt;
 
@@ -45,6 +45,23 @@ pub enum Edit {
         level: Option<f64>,
         sends: Vec<(String, f64)>,
     },
+    /// Add a cue (its whole mapping, type and id included) just after
+    /// another, at that one's level; or, with no `after`, at the end of a list.
+    Insert {
+        list: String,
+        after: Option<String>,
+        cue: Value,
+    },
+    /// Delete a cue, a group with its cues. Refused while other cues point
+    /// at it (their target, or a trigger), naming them.
+    Delete { cue: String },
+}
+
+impl Edit {
+    /// Whether it changes which cues there are, or where.
+    pub fn is_structural(&self) -> bool {
+        matches!(self, Edit::Insert { .. } | Edit::Delete { .. })
+    }
 }
 
 /// A send: its level, and which file channels reach which output channels.
@@ -318,6 +335,60 @@ pub fn apply(doc: &mut Value, show: &Show, edit: &Edit) -> Result<()> {
             }
             Ok(())
         }
+        Edit::Insert { list, after, cue } => {
+            if !cue.is_mapping() {
+                return Err(EditError("a cue is a mapping".into()));
+            }
+            let (siblings, index) = match after {
+                Some(after) => {
+                    let place =
+                        place(show, after).ok_or_else(|| EditError(format!("no cue {after:?}")))?;
+                    let (parent, last) = place.split_at(place.len() - 1);
+                    (siblings_mut(doc, parent, after)?, last[0] + 1)
+                }
+                None => {
+                    let l = show
+                        .cue_lists
+                        .iter()
+                        .position(|l| &l.id == list)
+                        .ok_or_else(|| EditError(format!("no cue list {list:?}")))?;
+                    let siblings = siblings_mut(doc, &[l], list)?;
+                    let end = siblings.len();
+                    (siblings, end)
+                }
+            };
+            siblings.insert(index.min(siblings.len()), cue.clone());
+            Ok(())
+        }
+        Edit::Delete { cue } => {
+            let found = show
+                .find(cue)
+                .ok_or_else(|| EditError(format!("no cue {cue:?}")))?;
+            let pointing = pointing_at(show, found);
+            if !pointing.is_empty() {
+                return Err(EditError(format!(
+                    "{} can't be deleted: {} {} at it. Retarget or delete {} first.",
+                    found.label(),
+                    pointing.join(", "),
+                    if pointing.len() == 1 {
+                        "points"
+                    } else {
+                        "point"
+                    },
+                    if pointing.len() == 1 { "that" } else { "those" },
+                )));
+            }
+            let place = place(show, cue).ok_or_else(|| EditError(format!("no cue {cue:?}")))?;
+            let (parent, last) = place.split_at(place.len() - 1);
+            let siblings = siblings_mut(doc, parent, cue)?;
+            if last[0] >= siblings.len() {
+                return Err(EditError(format!(
+                    "cue {cue:?} isn't where the show says it is"
+                )));
+            }
+            siblings.remove(last[0]);
+            Ok(())
+        }
         Edit::Send { cue, output, send } => {
             check_output(show, output)?;
             check_send_cue(show, cue)?;
@@ -410,6 +481,179 @@ fn place(show: &Show, id: &str) -> Option<Vec<usize>> {
         }
     }
     None
+}
+
+/// The cues at a place in the document: `[list]` is a list's cues,
+/// `[list, i, ...]` the cues of the group there (made if missing).
+fn siblings_mut<'a>(doc: &'a mut Value, parent: &[usize], who: &str) -> Result<&'a mut Vec<Value>> {
+    let lost = || EditError(format!("{who:?} isn't where the show says it is"));
+    let mut at = doc
+        .get_mut("cue_lists")
+        .and_then(|l| l.get_mut(parent[0]))
+        .ok_or_else(lost)?;
+    for &i in &parent[1..] {
+        at = at
+            .get_mut("cues")
+            .and_then(|c| c.get_mut(i))
+            .ok_or_else(lost)?;
+    }
+    let map = at.as_mapping_mut().ok_or_else(lost)?;
+    let key = key_of(map, "cues").unwrap_or_else(|| Value::String("cues".into()));
+    match map
+        .entry(key)
+        .or_insert_with(|| Value::Sequence(Vec::new()))
+    {
+        Value::Sequence(cues) => Ok(cues),
+        _ => Err(lost()),
+    }
+}
+
+/// Cues outside `cue` (and a group's cues) that point into it: by target or trigger.
+fn pointing_at(show: &Show, cue: &Cue) -> Vec<String> {
+    fn ids<'a>(cue: &'a Cue, out: &mut Vec<&'a str>) {
+        out.push(&cue.id);
+        for c in cue.children() {
+            ids(c, out);
+        }
+    }
+    let mut inside = Vec::new();
+    ids(cue, &mut inside);
+    show.walk()
+        .into_iter()
+        .filter(|c| !inside.contains(&c.id.as_str()))
+        .filter(|c| {
+            let target = match &c.kind {
+                CueKind::Start { target }
+                | CueKind::Stop { target }
+                | CueKind::Pause { target } => Some(target),
+                CueKind::Fade(f) => Some(&f.target),
+                _ => None,
+            };
+            target.is_some_and(|t| inside.contains(&t.as_str()))
+                || c.triggers.iter().any(|t| match t {
+                    Trigger::Cue { cue, .. } => inside.contains(&cue.as_str()),
+                    _ => false,
+                })
+        })
+        .map(|c| c.label())
+        .collect()
+}
+
+/// A number for a cue added after `after` in `list` (at its end if None):
+/// after 3, 4 if that's free and comes before the next numbered cue, else
+/// one between (3.5). "" if none fits in three decimals.
+pub fn next_number(show: &Show, list: &str, after: Option<&str>) -> String {
+    let Some(l) = show.cue_lists.iter().find(|l| l.id == list) else {
+        return String::new();
+    };
+    fn flat<'a>(cues: &'a [Cue], out: &mut Vec<&'a Cue>) {
+        for c in cues {
+            out.push(c);
+            flat(c.children(), out);
+        }
+    }
+    let mut cues = Vec::new();
+    flat(&l.cues, &mut cues);
+    let numeric = |c: &Cue| {
+        c.number
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|n| n.is_finite())
+    };
+    // Past `after` and its group's cues.
+    let at = after
+        .and_then(|a| cues.iter().position(|c| c.id == a))
+        .map(|i| {
+            let mut inside = Vec::new();
+            flat(cues[i].children(), &mut inside);
+            i + inside.len()
+        });
+    let (before, rest) = match at {
+        Some(i) => cues.split_at(i + 1),
+        None => (&cues[..], &[][..]),
+    };
+    let low = before.iter().rev().find_map(|c| numeric(c)).unwrap_or(0.0);
+    let high = rest.iter().find_map(|c| numeric(c));
+    let used: Vec<f64> = show.walk().into_iter().filter_map(numeric).collect();
+    for decimals in 0..=3 {
+        let step = 10f64.powi(-decimals);
+        let first = (low / step + 1e-9).floor() as i64 + 1;
+        let last = match high {
+            Some(h) => (h / step - 1e-9).ceil() as i64 - 1,
+            None => first + 9,
+        };
+        if first > last {
+            continue;
+        }
+        // The whole number next, or the middle of the gap.
+        let mut tries: Vec<i64> = if decimals == 0 {
+            (first..=last).collect()
+        } else {
+            let mid = (first + last) / 2;
+            let mut t = vec![mid];
+            t.extend((first..=last).filter(|&k| k != mid));
+            t
+        };
+        tries.retain(|&k| !used.iter().any(|u| (u - k as f64 * step).abs() < 1e-9));
+        if let Some(&k) = tries.first() {
+            return format!("{:.*}", decimals as usize, k as f64 * step);
+        }
+    }
+    String::new()
+}
+
+/// A new cue's id: random, in UUID form, as cute's editor makes them.
+pub fn new_id() -> String {
+    use std::hash::{BuildHasher, RandomState};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    let n = COUNT.fetch_add(1, Ordering::Relaxed);
+    let t = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let random = RandomState::new();
+    let mut bytes = [0u8; 16];
+    bytes[..8].copy_from_slice(&random.hash_one((t, n, 1u8)).to_le_bytes());
+    bytes[8..].copy_from_slice(&random.hash_one((t, n, 2u8)).to_le_bytes());
+    bytes[6] = (bytes[6] & 0x0f) | 0x40; // version 4
+    bytes[8] = (bytes[8] & 0x3f) | 0x80; // variant
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    )
+}
+
+/// A new cue's mapping as cute writes one: type, id, then number, file,
+/// target when given; a group gets an empty `cues`.
+pub fn new_cue(
+    kind: &str,
+    id: &str,
+    number: &str,
+    file: Option<&str>,
+    target: Option<&str>,
+) -> Value {
+    let mut m = Mapping::new();
+    m.insert("type".into(), kind.into());
+    m.insert("id".into(), id.into());
+    if !number.is_empty() {
+        m.insert("number".into(), number.into());
+    }
+    if let Some(f) = file {
+        m.insert("file".into(), f.into());
+    }
+    if let Some(t) = target {
+        m.insert("target".into(), t.into());
+    }
+    if kind == "group" {
+        m.insert("cues".into(), Value::Sequence(Vec::new()));
+    }
+    Value::Mapping(m)
 }
 
 /// A cue's mapping in the document.
@@ -663,6 +907,106 @@ cue_lists:
         // A field the player doesn't read is there to show.
         assert_eq!(d.cue_field("a", "file").unwrap(), "a.wav");
         assert!(d.cue_field("a", "notes").is_none());
+    }
+
+    fn ids(show: &Show) -> Vec<String> {
+        show.walk().iter().map(|c| c.id.clone()).collect()
+    }
+
+    #[test]
+    fn cues_are_inserted_after_one_at_its_level_or_at_the_end() {
+        let mut d = doc();
+        let g1 = ids(d.show())[2].clone(); // the group's cue (given an id when loaded)
+        d.apply(&Edit::Insert {
+            list: "main".into(),
+            after: Some("a".into()),
+            cue: new_cue("memo", "m1", "1.5", None, None),
+        })
+        .unwrap();
+        d.apply(&Edit::Insert {
+            list: "main".into(),
+            after: Some(g1.clone()),
+            cue: new_cue("wait", "w", "", None, None),
+        })
+        .unwrap();
+        d.apply(&Edit::Insert {
+            list: "main".into(),
+            after: None,
+            cue: new_cue("stop", "s", "9", None, Some("a")),
+        })
+        .unwrap();
+        assert_eq!(ids(d.show()), ["a", "m1", "g", g1.as_str(), "w", "f", "s"]);
+        let m1 = &d.value()["cue_lists"][0]["cues"][1];
+        assert_eq!(
+            (m1["type"].as_str(), m1["number"].as_str()),
+            (Some("memo"), Some("1.5"))
+        );
+        assert!(d.value()["cue_lists"][0]["cues"][2]["cues"][1]["type"] == "wait");
+        // One undo each; a cue the loader refuses isn't added.
+        d.undo();
+        assert!(d.show().find("s").is_none());
+        let bad = Edit::Insert {
+            list: "main".into(),
+            after: None,
+            cue: new_cue("fade", "a", "", None, Some("a")),
+        };
+        assert!(d.apply(&bad).unwrap_err().0.contains("duplicate id"));
+    }
+
+    #[test]
+    fn a_cue_others_point_at_isnt_deleted() {
+        let mut d = Document::parse(
+            "cute: 1
+cue_lists: [{id: main, cues: [
+  {type: audio, id: a, number: 1, name: Rain, file: a.wav},
+  {type: group, id: g, number: 2, cues: [{type: memo, id: inner}]},
+  {type: fade, id: f, number: 3, target: a, level: -10},
+  {type: memo, id: t, number: 4, triggers: [{type: cue, cue: inner, event: end}]}]}]",
+        )
+        .unwrap();
+        let err = d.apply(&Edit::Delete { cue: "a".into() }).unwrap_err();
+        assert!(
+            err.0
+                .contains("cue 1 \"Rain\" can't be deleted: cue 3 points at it"),
+            "{err}"
+        );
+        // A group whose cue is pointed at, by a trigger.
+        let err = d.apply(&Edit::Delete { cue: "g".into() }).unwrap_err();
+        assert!(err.0.contains("cue 4 points at it"), "{err}");
+        assert!(!d.changed());
+        // The pointing cues go first, then the rest can.
+        d.apply(&Edit::Delete { cue: "f".into() }).unwrap();
+        d.apply(&Edit::Delete { cue: "t".into() }).unwrap();
+        d.apply(&Edit::Delete { cue: "g".into() }).unwrap();
+        d.apply(&Edit::Delete { cue: "a".into() }).unwrap();
+        assert!(ids(d.show()).is_empty());
+        d.undo();
+        d.undo();
+        assert_eq!(ids(d.show()), ["a", "g", "inner"]);
+    }
+
+    #[test]
+    fn new_numbers_fit_after_the_cue() {
+        let show = crate::show::load_str(
+            "cute: 1
+cue_lists: [{id: main, cues: [
+  {type: memo, id: a, number: 1}, {type: memo, id: b, number: 2},
+  {type: memo, id: c, number: 3}, {type: memo, id: d, number: 3.5},
+  {type: group, id: g, number: 5, cues: [{type: memo, id: e, number: 5.1}]},
+  {type: memo, id: x}]}]",
+        )
+        .unwrap();
+        let n = |after: Option<&str>| next_number(&show, "main", after);
+        assert_eq!(n(Some("a")), "1.5"); // 2 is taken
+        assert_eq!(n(Some("c")), "3.2"); // between 3 and 3.5
+        assert_eq!(n(Some("d")), "4");
+        assert_eq!(n(Some("g")), "6"); // past the group's cues
+        assert_eq!(n(Some("x")), "6"); // x has none: after the last that has
+        assert_eq!(n(None), "6");
+        assert_eq!(n(Some("e")), "6"); // after 5.1 with nothing numbered past it
+        let id = new_id();
+        assert_eq!((id.len(), &id[14..15]), (36, "4"));
+        assert_ne!(new_id(), new_id());
     }
 
     #[test]

@@ -238,8 +238,15 @@ Open a show (or drop it on the window), and run it:
   it fades: level, rate, the sends (each one's level, and its matrix
   crosspoints, the same grid), and for pictures opacity, position, scale
   and rotation. A blank one isn't faded. Fields keep a change on Enter or when you leave them
-  (Ctrl+Enter in notes). Which cues there are and their files aren't edited
-  here. A running cue plays on as it
+  (Ctrl+Enter in notes). The **Cue** menu adds a cue after the selected one
+  (audio, video and image cues ask for their file; fade, start, stop and
+  pause cues act on the selected cue), numbered to fit (after 3, 4 if
+  that's free, else 3.5), and **Delete** deletes the selected cue, a group
+  with its cues. A cue other cues point at (their target, or a trigger)
+  isn't deleted: the message names them. Adding and deleting need the lock
+  off and nothing running; the show is reopened on its devices with the
+  new cues, standby kept (or moved on to the next cue if its own went).
+  Moving cues and changing a cue's file aren't done here yet. A running cue plays on as it
   started; an edit applies from the cue's next start. Edits can be undone
   and redone (also after changing the device patch), and a dot by the show's
   title marks unsaved ones; opening another show, reloading, closing or

@@ -102,6 +102,35 @@ fn keep_levels(control: State<'_, Control>, cue: String) -> Result<EditView, Str
     ask_edit(&control, control::Change::Keep(cue))
 }
 
+/// Add a cue of `kind` after `after` (or at the end of `list`): numbered to
+/// fit, acting on `after` for fades, starts, stops and pauses; `file` is the
+/// picked file for audio, video and image cues. Not while cues run.
+#[tauri::command(async)]
+fn add_cue(
+    control: State<'_, Control>,
+    list: String,
+    after: Option<String>,
+    kind: String,
+    file: Option<String>,
+) -> Result<EditView, String> {
+    ask_edit(
+        &control,
+        control::Change::Add {
+            list,
+            after,
+            kind,
+            file,
+        },
+    )
+}
+
+/// Delete a cue (a group with its cues); refused while others point at it,
+/// or while cues run.
+#[tauri::command(async)]
+fn delete_cue(control: State<'_, Control>, cue: String) -> Result<EditView, String> {
+    ask_edit(&control, control::Change::Delete(cue))
+}
+
 #[tauri::command(async)]
 fn undo_edit(control: State<'_, Control>) -> Result<EditView, String> {
     ask_edit(&control, control::Change::Undo)
@@ -347,6 +376,8 @@ fn main() {
             set_patch,
             edit_cue,
             keep_levels,
+            add_cue,
+            delete_cue,
             undo_edit,
             redo_edit,
             save_show,

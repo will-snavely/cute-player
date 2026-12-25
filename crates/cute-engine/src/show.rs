@@ -448,6 +448,31 @@ impl Show {
         self.walk().into_iter().find(|c| c.id == id)
     }
 
+    /// Whether two shows have the same lists and cues in the same places
+    /// (each cue's list and group), whatever their fields.
+    pub fn same_shape(&self, other: &Show) -> bool {
+        fn shape(show: &Show) -> Vec<(&str, &str, Option<&str>)> {
+            fn walk<'a>(
+                cues: &'a [Cue],
+                list: &'a str,
+                parent: Option<&'a str>,
+                out: &mut Vec<(&'a str, &'a str, Option<&'a str>)>,
+            ) {
+                for cue in cues {
+                    out.push((&cue.id, list, parent));
+                    walk(cue.children(), list, Some(&cue.id), out);
+                }
+            }
+            let mut out = Vec::new();
+            for list in &show.cue_lists {
+                out.push((list.id.as_str(), "", None));
+                walk(&list.cues, &list.id, None, &mut out);
+            }
+            out
+        }
+        shape(self) == shape(other)
+    }
+
     pub fn output(&self, id: &str) -> Option<&AudioOutput> {
         self.audio.outputs.iter().find(|o| o.id == id)
     }

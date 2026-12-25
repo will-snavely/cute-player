@@ -24,6 +24,6 @@ pub use decode::{Clip, decode_file, decode_sound, write_wav};
 pub use media::MediaFiles;
 pub use player::{
     AudioOutput, IMPLICIT_SLOT, LOOKAHEAD, LoadedMedia, Routing, Slot, SlotRoute, engine_for,
-    load_media, show_time, slots,
+    load_media, load_more_media, show_time, slots,
 };
 pub use probe::container_length;

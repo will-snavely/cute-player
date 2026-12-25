@@ -438,26 +438,7 @@ impl Engine {
     /// A show whose cues moved, came or went, or changed file isn't taken
     /// (reopen it instead).
     pub fn update_show(&mut self, show: Show) -> Result<()> {
-        fn shape(show: &Show) -> Vec<(String, String, Option<String>)> {
-            fn walk(
-                cues: &[Cue],
-                list: &str,
-                parent: Option<&str>,
-                out: &mut Vec<(String, String, Option<String>)>,
-            ) {
-                for cue in cues {
-                    out.push((cue.id.clone(), list.to_string(), parent.map(str::to_string)));
-                    walk(cue.children(), list, Some(&cue.id), out);
-                }
-            }
-            let mut out = Vec::new();
-            for list in &show.cue_lists {
-                out.push((list.id.clone(), String::new(), None));
-                walk(&list.cues, &list.id, None, &mut out);
-            }
-            out
-        }
-        if shape(&show) != shape(&self.show) {
+        if !show.same_shape(&self.show) {
             return Err(EngineError(
                 "the show's cues were added, removed or moved: reopen it".into(),
             ));

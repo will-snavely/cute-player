@@ -727,6 +727,68 @@ export default function App() {
     [edited, notify],
   );
 
+  // Adding and deleting cues: behind the Edit lock, with nothing running
+  // (the show is reopened with its new cues).
+  const canRestructure = !!show && unlocked && !anythingRunning && opening === null;
+  const restructureNote = !show
+    ? "No show open."
+    : !unlocked
+      ? "Unlock editing (Edit menu) to add or delete cues."
+      : anythingRunning
+        ? "Stop the show to add or delete cues."
+        : "Cues are added after the selected one.";
+
+  const addCue = useCallback(
+    async (kind: string) => {
+      if (!show || !list) return;
+      let file: string | null = null;
+      const filter = MEDIA_FILTERS[kind];
+      if (filter) {
+        const picked = await openDialog({
+          title: `Add ${kind} cue: choose its file`,
+          multiple: false,
+          directory: false,
+          defaultPath: show.media_folder ?? folderOf(show.path),
+          filters: [filter],
+        });
+        if (typeof picked !== "string") return;
+        file = picked;
+      }
+      try {
+        const view = await player.addCue(list.id, inspected ?? null, kind, file);
+        edited(view);
+        if (view.added) {
+          setSelected(view.added);
+          call(player.standby(list.id, view.added));
+        }
+      } catch (e) {
+        notify(`Not added: ${errorText(e)}`);
+      }
+    },
+    [show, list, inspected, edited, call, notify],
+  );
+
+  const deleteCue = useCallback(() => {
+    if (!inspected) return;
+    void player
+      .deleteCue(inspected)
+      .then(edited)
+      .catch((e) => notify(`Not deleted: ${errorText(e)}`));
+  }, [inspected, edited, notify]);
+
+  // Delete deletes the selected cue (undo brings it back), outside fields.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Delete" || !canRestructure) return;
+      const t = e.target;
+      if (t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement) return;
+      e.preventDefault();
+      deleteCue();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [canRestructure, deleteCue]);
+
   return (
     <div className="app">
       <header className="topbar">
@@ -814,6 +876,20 @@ export default function App() {
               Unlock editing
             </MenuItem>
             <MenuNote>Running cues play on as they started; an edit applies from a cue's next start.</MenuNote>
+          </Menu>
+
+          <Menu name="Cue">
+            <MenuNote>{restructureNote}</MenuNote>
+            <MenuSeparator />
+            {ADD_KINDS.map(([kind, text]) => (
+              <MenuItem key={kind} disabled={!canRestructure} onSelect={() => void addCue(kind)}>
+                {text}
+              </MenuItem>
+            ))}
+            <MenuSeparator />
+            <MenuItem disabled={!canRestructure || !inspected} onSelect={deleteCue} shortcut="Delete">
+              Delete cue
+            </MenuItem>
           </Menu>
 
           <Menu name="Media">
@@ -1157,6 +1233,26 @@ export default function App() {
     </div>
   );
 }
+
+/** What the Cue menu adds: type, and the item's text (… when it asks for a file). */
+const ADD_KINDS: [string, string][] = [
+  ["audio", "Add audio cue…"],
+  ["video", "Add video cue…"],
+  ["image", "Add image cue…"],
+  ["fade", "Add fade cue (of the selected cue)"],
+  ["start", "Add start cue (of the selected cue)"],
+  ["stop", "Add stop cue (of the selected cue)"],
+  ["pause", "Add pause cue (of the selected cue)"],
+  ["wait", "Add wait cue"],
+  ["memo", "Add memo cue"],
+  ["group", "Add group"],
+];
+
+const MEDIA_FILTERS: Record<string, { name: string; extensions: string[] }> = {
+  audio: { name: "Sound files", extensions: ["wav", "mp3", "flac", "ogg", "aif", "aiff", "m4a", "aac"] },
+  video: { name: "Video files", extensions: ["mp4", "mov", "m4v", "webm", "mkv"] },
+  image: { name: "Pictures", extensions: ["png", "jpg", "jpeg", "gif", "webp", "bmp"] },
+};
 
 function RunCard({
   run,

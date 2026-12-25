@@ -10,9 +10,11 @@ use crate::editing::{self, CueDetail, Db};
 use crate::video::{self, Shared};
 use cute_audio::output::{self, Output};
 use cute_audio::patch::{self, Follower};
-use cute_audio::{LoadedMedia, MediaFiles, SlotRoute, engine_for, load_media, show_time};
+use cute_audio::{
+    LoadedMedia, MediaFiles, SlotRoute, engine_for, load_media, load_more_media, show_time,
+};
 use cute_engine::Runner;
-use cute_engine::edit::{Document, Edit};
+use cute_engine::edit::{self, Document, Edit};
 use cute_engine::show::{ContinueMode, Cue, CueKind, Show};
 use cute_engine::showfile::{SaveError, ShowFile};
 use cute_engine::{Engine, Event, EventKind};
@@ -84,6 +86,17 @@ pub enum Change {
     Edit(Edit),
     /// Store the levels ridden on a running cue in the cue (one undo).
     Keep(String),
+    /// Add a cue of a type after another (or at the end of a list), with a
+    /// file for audio, video and image cues (a path as picked). Not while
+    /// cues run.
+    Add {
+        list: String,
+        after: Option<String>,
+        kind: String,
+        file: Option<String>,
+    },
+    /// Delete a cue (a group with its cues). Not while cues run.
+    Delete(String),
     Undo,
     Redo,
 }
@@ -119,6 +132,8 @@ pub struct EditView {
     pub changed: bool,
     pub can_undo: bool,
     pub can_redo: bool,
+    /// The cue just added, to select.
+    pub added: Option<String>,
 }
 
 /// Why the show wasn't saved.
@@ -464,11 +479,7 @@ fn handle(app: &AppHandle, shared: &Shared, live: &mut Option<Live>, command: Co
             return;
         }
         Command::Edit { change, reply } => {
-            let result = match live.as_mut() {
-                Some(show) => edited(app, show, change),
-                None => Err("no show is open".to_string()),
-            };
-            let _ = reply.send(result);
+            let _ = reply.send(edited(app, shared, live, change));
             return;
         }
         Command::Save { overwrite, reply } => {
@@ -574,47 +585,262 @@ fn restore(live: &mut Option<Live>, playheads: Vec<(String, Option<String>)>) {
 
 /// Make an edit, undo or redo: in the document, then in the engine (which
 /// may refuse it: then it isn't made).
-fn edited(app: &AppHandle, live: &mut Live, change: Change) -> Result<EditView, String> {
-    let Editing { doc, .. } = &mut live.editing;
-    let runner = &mut live.runner;
-    match change {
-        Change::Edit(edit) => make_edit(doc, runner, &edit)?,
-        Change::Keep(cue) => {
-            let edit = keep(&runner.engine, doc.show(), &cue)?;
-            make_edit(doc, runner, &edit)?
+///
+/// An edit that changes which cues there are (or an undo or redo of one)
+/// needs nothing running: the show is reopened on its devices with the
+/// new cues, their media loaded, each list's standby kept.
+fn edited(
+    app: &AppHandle,
+    shared: &Shared,
+    live: &mut Option<Live>,
+    change: Change,
+) -> Result<EditView, String> {
+    let current = live.as_mut().ok_or("no show is open")?;
+    let mut added = None;
+    let undoing = matches!(change, Change::Undo);
+    let edit = match change {
+        Change::Edit(edit) => Some(edit),
+        Change::Keep(ref cue) => Some(keep(
+            &current.runner.engine,
+            current.editing.doc.show(),
+            cue,
+        )?),
+        Change::Add {
+            ref list,
+            ref after,
+            ref kind,
+            ref file,
+        } => {
+            let (edit, id) = add_edit(current, list, after.clone(), kind, file.clone())?;
+            added = Some(id);
+            Some(edit)
         }
-        Change::Undo => {
-            if let Some(show) = doc.undo()
-                && let Err(e) = runner.update_show(show.clone())
-            {
-                doc.redo();
-                return Err(e.to_string());
-            }
+        Change::Delete(ref cue) => Some(Edit::Delete { cue: cue.clone() }),
+        Change::Undo | Change::Redo => None,
+    };
+    match edit {
+        Some(edit) => {
+            let Some(tried) = current
+                .editing
+                .doc
+                .try_edit(&edit)
+                .map_err(|e| e.to_string())?
+            else {
+                return Ok(edit_view(current));
+            };
+            take_show(app, shared, live, tried.show().clone())?;
+            live.as_mut()
+                .expect("open after take_show")
+                .editing
+                .doc
+                .commit(tried);
         }
-        Change::Redo => {
-            if let Some(show) = doc.redo()
-                && let Err(e) = runner.update_show(show.clone())
+        None => {
+            let doc = &mut current.editing.doc;
+            let moved = if undoing { doc.undo() } else { doc.redo() }.cloned();
+            if let Some(show) = moved
+                && let Err(e) = take_show(app, shared, live, show)
             {
-                doc.undo();
-                return Err(e.to_string());
+                let doc = &mut live.as_mut().expect("still open").editing.doc;
+                if undoing {
+                    doc.redo();
+                } else {
+                    doc.undo();
+                }
+                return Err(e);
             }
         }
     }
-    live.source.show = live.editing.doc.show().clone();
-    let events = live.runner.sync();
+    let current = live.as_mut().expect("still open");
+    current.source.show = current.editing.doc.show().clone();
+    let events = current.runner.sync();
     send_events(app, &events);
-    Ok(edit_view(live))
+    let mut view = edit_view(current);
+    view.added = added;
+    Ok(view)
 }
 
-/// Make an edit, if the engine takes the show it gives.
-fn make_edit(doc: &mut Document, runner: &mut Runner, edit: &Edit) -> Result<(), String> {
-    if let Some(tried) = doc.try_edit(edit).map_err(|e| e.to_string())? {
-        runner
-            .update_show(tried.show().clone())
-            .map_err(|e| e.to_string())?;
-        doc.commit(tried);
+/// Play an edited show: in the running engine when its cues are the same
+/// ones in the same places, else by reopening it (nothing may be running).
+/// On failure nothing has changed, and the show stays open.
+fn take_show(
+    app: &AppHandle,
+    shared: &Shared,
+    live: &mut Option<Live>,
+    show: Show,
+) -> Result<(), String> {
+    let current = live.as_mut().ok_or("no show is open")?;
+    if show.same_shape(&current.runner.engine.show) {
+        return current.runner.update_show(show).map_err(|e| e.to_string());
     }
-    Ok(())
+    if !current.runner.engine.active().is_empty() {
+        return Err("stop the show before adding or deleting cues".to_string());
+    }
+    let source = &current.source;
+    let files = MediaFiles::new(&show, &source.path).with_folder(source.media_folder.clone());
+    let media = load_more_media(&show, &files, &source.media).map_err(|e| e.join("\n"))?;
+    let before = current.runner.engine.playheads.clone();
+    let playheads = standby_after(&before, &current.runner.engine.show, &show);
+    // Let the old device go first: some systems allow one stream.
+    let Live {
+        source,
+        editing,
+        patch,
+        ..
+    } = live.take().expect("checked above");
+    let edited = Source {
+        show,
+        media,
+        ..source.clone()
+    };
+    match open(app, shared, edited, editing, patch.clone(), PatchHow::Saved) {
+        Ok((new, _)) => {
+            *live = Some(new);
+            restore(live, playheads);
+            Ok(())
+        }
+        // Back as it was, so the show (and its edits) stay open.
+        Err((e, editing)) => match open(app, shared, source, *editing, patch, PatchHow::Saved) {
+            Ok((old, _)) => {
+                *live = Some(old);
+                restore(live, before);
+                Err(e)
+            }
+            Err((again, _)) => Err(format!("{e}; reopening as it was: {again}")),
+        },
+    }
+}
+
+/// Each list's standby in a changed show: the same cue, or if it's gone the
+/// next one after it (in the show as it was) that's still there.
+fn standby_after(
+    playheads: &[(String, Option<String>)],
+    old: &Show,
+    new: &Show,
+) -> Vec<(String, Option<String>)> {
+    playheads
+        .iter()
+        .map(|(list, cue)| {
+            let kept = cue.as_ref().and_then(|cue| {
+                if new.find(cue).is_some() {
+                    return Some(cue.clone());
+                }
+                let order: Vec<&str> = old
+                    .cue_lists
+                    .iter()
+                    .find(|l| &l.id == list)
+                    .map(|l| flat(&l.cues))
+                    .unwrap_or_default();
+                let at = order.iter().position(|id| id == cue)?;
+                order[at + 1..]
+                    .iter()
+                    .find(|id| new.find(id).is_some())
+                    .map(|id| id.to_string())
+            });
+            (list.clone(), kept)
+        })
+        .collect()
+}
+
+fn flat(cues: &[Cue]) -> Vec<&str> {
+    let mut out = Vec::new();
+    for c in cues {
+        out.push(c.id.as_str());
+        out.extend(flat(c.children()));
+    }
+    out
+}
+
+/// Cue types the window can add (scripts are written in cute's editor;
+/// the player doesn't run lights).
+const ADDABLE: [&str; 10] = [
+    "memo", "wait", "audio", "video", "image", "fade", "start", "stop", "pause", "group",
+];
+
+/// The edit that adds a cue, and its id: numbered after `after`, acting on
+/// it when the type needs a target, its file as the show would write it.
+fn add_edit(
+    live: &Live,
+    list: &str,
+    after: Option<String>,
+    kind: &str,
+    file: Option<String>,
+) -> Result<(Edit, String), String> {
+    if !ADDABLE.contains(&kind) {
+        return Err(format!("{kind} cues can't be added here"));
+    }
+    let show = live.editing.doc.show();
+    let selected = after.as_deref().and_then(|a| show.find(a));
+    let target = match kind {
+        "start" | "stop" | "pause" => Some(
+            selected
+                .ok_or("select the cue it acts on first")?
+                .id
+                .clone(),
+        ),
+        "fade" => {
+            let cue = selected.ok_or("select the cue it fades first")?;
+            if !matches!(
+                cue.kind,
+                CueKind::Audio(_)
+                    | CueKind::Video { .. }
+                    | CueKind::Image { .. }
+                    | CueKind::Group { .. }
+            ) {
+                return Err(format!(
+                    "{} has nothing to fade: select an audio, video, image or group cue",
+                    cue.label()
+                ));
+            }
+            Some(cue.id.clone())
+        }
+        _ => None,
+    };
+    let file = match kind {
+        "audio" | "video" | "image" => Some(show_file_path(
+            &file.ok_or("choose the cue's file")?,
+            &live.source,
+            show,
+        )),
+        _ => None,
+    };
+    let id = edit::new_id();
+    let number = edit::next_number(show, list, after.as_deref());
+    let cue = edit::new_cue(kind, &id, &number, file.as_deref(), target.as_deref());
+    Ok((
+        Edit::Insert {
+            list: list.to_string(),
+            after,
+            cue,
+        },
+        id,
+    ))
+}
+
+/// A picked file as the show writes it: relative to the show's folder (with
+/// /), or inside the chosen media folder as under `media_dir`, else whole.
+fn show_file_path(picked: &str, source: &Source, show: &Show) -> String {
+    let file = Path::new(picked);
+    let relative = |base: &Path| {
+        file.strip_prefix(base).ok().map(|r| {
+            r.components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("/")
+        })
+    };
+    if let Some(r) = source.path.parent().and_then(relative) {
+        return r;
+    }
+    if let Some(r) = source.media_folder.as_deref().and_then(relative) {
+        let dir = show.media_dir.trim_end_matches('/');
+        return if dir.is_empty() {
+            r
+        } else {
+            format!("{dir}/{r}")
+        };
+    }
+    picked.to_string()
 }
 
 /// The edit that stores a running cue's ridden levels in it. (A send to the
@@ -664,6 +890,7 @@ fn edit_view(live: &Live) -> EditView {
         changed: doc.changed(),
         can_undo: doc.can_undo(),
         can_redo: doc.can_redo(),
+        added: None,
     }
 }
 
