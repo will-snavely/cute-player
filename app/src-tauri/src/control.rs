@@ -14,6 +14,7 @@ use cute_audio::{
     LoadedMedia, MediaFiles, SlotRoute, engine_for, load_media, load_more_media, show_time,
 };
 use cute_engine::Runner;
+pub use cute_engine::edit::Spot;
 use cute_engine::edit::{self, Document, Edit};
 use cute_engine::show::{ContinueMode, Cue, CueKind, Show};
 use cute_engine::showfile::{SaveError, ShowFile};
@@ -97,6 +98,28 @@ pub enum Change {
     },
     /// Delete a cue (a group with its cues). Not while cues run.
     Delete(String),
+    /// Move a cue (a group with its cues). Not while cues run.
+    Move {
+        cue: String,
+        to: Spot,
+    },
+    /// Move Up (or Down): past the next cue at its level, or out of its group.
+    Nudge {
+        cue: String,
+        up: bool,
+    },
+    /// Put a cue in a new group, which is then the cue to select.
+    Group(String),
+    /// Replace a group with its cues.
+    Ungroup(String),
+    /// Copy a cue (a group with its cues) just after it; the copy is then
+    /// the cue to select.
+    Duplicate(String),
+    /// Give a media cue another file (a path as picked); it's loaded again.
+    File {
+        cue: String,
+        file: String,
+    },
     Undo,
     Redo,
 }
@@ -616,6 +639,45 @@ fn edited(
             Some(edit)
         }
         Change::Delete(ref cue) => Some(Edit::Delete { cue: cue.clone() }),
+        Change::Move { ref cue, ref to } => Some(Edit::Move {
+            cue: cue.clone(),
+            to: to.clone(),
+        }),
+        Change::Nudge { ref cue, up } => {
+            let to = edit::nudge(current.editing.doc.show(), cue, up).map_err(|e| e.to_string())?;
+            Some(Edit::Move {
+                cue: cue.clone(),
+                to,
+            })
+        }
+        Change::Group(ref cue) => {
+            let id = edit::new_id();
+            let mut group = edit::new_cue("group", &id, "", None, None);
+            if let Some(m) = group.as_mapping_mut() {
+                m.insert("name".into(), "Group".into());
+            }
+            added = Some(id);
+            Some(Edit::Group {
+                cue: cue.clone(),
+                group,
+            })
+        }
+        Change::Ungroup(ref group) => Some(Edit::Ungroup {
+            group: group.clone(),
+        }),
+        Change::Duplicate(ref cue) => {
+            let (edit, id) =
+                edit::duplicate(&current.editing.doc, cue).map_err(|e| e.to_string())?;
+            added = Some(id);
+            Some(edit)
+        }
+        Change::File { ref cue, ref file } => {
+            let show = current.editing.doc.show();
+            Some(Edit::File {
+                cue: cue.clone(),
+                file: show_file_path(file, &current.source, show),
+            })
+        }
         Change::Undo | Change::Redo => None,
     };
     match edit {
@@ -670,15 +732,25 @@ fn take_show(
     show: Show,
 ) -> Result<(), String> {
     let current = live.as_mut().ok_or("no show is open")?;
-    if show.same_shape(&current.runner.engine.show) {
+    let refiled = new_files(&current.runner.engine.show, &show);
+    if refiled.is_empty() && show.same_shape(&current.runner.engine.show) {
         return current.runner.update_show(show).map_err(|e| e.to_string());
     }
     if !current.runner.engine.active().is_empty() {
-        return Err("stop the show before adding or deleting cues".to_string());
+        return Err(if refiled.is_empty() {
+            "stop the show before adding, moving or deleting cues"
+        } else {
+            "stop the show before changing a cue's file"
+        }
+        .to_string());
     }
     let source = &current.source;
     let files = MediaFiles::new(&show, &source.path).with_folder(source.media_folder.clone());
-    let media = load_more_media(&show, &files, &source.media).map_err(|e| e.join("\n"))?;
+    let mut known = source.media.clone();
+    for cue in &refiled {
+        known.forget(cue);
+    }
+    let media = load_more_media(&show, &files, &known).map_err(|e| e.join("\n"))?;
     let before = current.runner.engine.playheads.clone();
     let playheads = standby_after(&before, &current.runner.engine.show, &show);
     // Let the old device go first: some systems allow one stream.
@@ -709,6 +781,19 @@ fn take_show(
             Err((again, _)) => Err(format!("{e}; reopening as it was: {again}")),
         },
     }
+}
+
+/// Cues in both shows whose media is another file in `new` (or the same
+/// file found another way: a source instead).
+fn new_files(old: &Show, new: &Show) -> Vec<String> {
+    new.walk()
+        .into_iter()
+        .filter_map(|cue| {
+            let now = cue.media()?;
+            let before = old.find(&cue.id)?.media()?;
+            (old.media_path(before) != new.media_path(now)).then(|| cue.id.clone())
+        })
+        .collect()
 }
 
 /// Each list's standby in a changed show: the same cue, or if it's gone the

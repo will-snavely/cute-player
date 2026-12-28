@@ -450,6 +450,28 @@ tr.inspected td {
   font-size: 0.85rem;
   overflow-wrap: anywhere;
 }
+.inspector-file .change-file {
+  margin-left: 0.6rem;
+  padding: 0.1rem 0.5rem;
+  font-size: 0.8rem;
+}
+
+/* Moving cues by dragging (unlocked, nothing running). */
+tr.movable {
+  cursor: grab;
+}
+tr.dragging td {
+  opacity: 0.45;
+}
+tr.drop-before td {
+  box-shadow: inset 0 2px 0 var(--amber);
+}
+tr.drop-after td {
+  box-shadow: inset 0 -2px 0 var(--amber);
+}
+tr.drop-into td {
+  background: color-mix(in srgb, var(--amber) 18%, transparent);
+}
 .inspector-grid {
   display: flex;
   flex-wrap: wrap;

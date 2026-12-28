@@ -115,6 +115,7 @@ export function Inspector({
   locked,
   onUnlock,
   onEdit,
+  onChangeFile,
   onProblem,
   targetLabel,
   targets,
@@ -123,6 +124,8 @@ export function Inspector({
   locked: boolean;
   onUnlock: () => void;
   onEdit: (edit: EditRequest) => Promise<boolean>;
+  /** Choose another file for a media cue; none while it can't be (the show runs). */
+  onChangeFile?: () => void;
   onProblem: (text: string) => void;
   targetLabel: (id: string) => string;
   /** Cues a fade can act on: id and label, in show order. */
@@ -244,7 +247,7 @@ export function Inspector({
               </label>
             </div>
             {detail.media && (
-              <div className="inspector-file" title="The file isn't changed here">
+              <div className="inspector-file">
                 <span className="muted">File</span> {detail.media.file ?? "(a source, not a file)"}
                 {detail.playback?.length != null && (
                   <span className="muted"> · {lengthText(detail.playback.length)}</span>
@@ -254,6 +257,17 @@ export function Inspector({
                     {" · "}
                     {detail.sound.file_channels ? `${detail.sound.file_channels} channels` : "channels unknown"}
                   </span>
+                )}
+                {!locked && (
+                  <button
+                    className="quiet change-file"
+                    disabled={!onChangeFile}
+                    onMouseDown={(e) => e.preventDefault()} // keep focus off: Space stays GO
+                    onClick={onChangeFile}
+                    title={onChangeFile ? "Choose another file for this cue" : "Stop the show to change the file"}
+                  >
+                    Change…
+                  </button>
                 )}
               </div>
             )}
