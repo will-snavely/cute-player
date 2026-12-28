@@ -259,6 +259,14 @@ pub struct LoadedMedia {
 }
 
 impl LoadedMedia {
+    /// Drop what's loaded for a cue (its file changed): `load_more_media`
+    /// then loads it again.
+    pub fn forget(&mut self, cue: &str) {
+        self.clips.remove(cue);
+        self.lengths.remove(cue);
+        self.pictures.remove(cue);
+    }
+
     /// Just sounds (tests, and shows without video).
     pub fn sounds(clips: HashMap<String, Arc<Clip>>) -> LoadedMedia {
         LoadedMedia {

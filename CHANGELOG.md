@@ -9,6 +9,14 @@ a release turns that section into its version's notes (see RELEASING.md).
 
 ## [Unreleased]
 
+### Added
+- Move cues by dragging them, into and out of groups, or with Alt+↑ ↓
+  (also in the Cue menu).
+- Duplicate a cue or a group (Ctrl+D): the copies get new numbers, and
+  targets and triggers inside a copied group point at the copies.
+- Group a cue (Ctrl+G) and ungroup a group (Ctrl+Shift+G).
+- Change a media cue's file from the inspector's Basics tab.
+
 ### Changed
 - The window is dark while the app starts, not white.
 

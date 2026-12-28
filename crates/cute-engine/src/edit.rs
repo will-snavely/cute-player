@@ -55,12 +55,40 @@ pub enum Edit {
     /// Delete a cue, a group with its cues. Refused while other cues point
     /// at it (their target, or a trigger), naming them.
     Delete { cue: String },
+    /// Move a cue (a group with its cues) to another place, in its list or
+    /// another.
+    Move { cue: String, to: Spot },
+    /// Put a cue in a new group, where the cue was: `group` is the group's
+    /// mapping (type and id included; its cues are the cue).
+    Group { cue: String, group: Value },
+    /// Replace a group with its cues. Refused while other cues point at the
+    /// group itself; what was the group's own (its wait, triggers) goes.
+    Ungroup { group: String },
+    /// Set a media cue's file. Its `source` and `sha256`, which were about
+    /// the file it had, go.
+    File { cue: String, file: String },
+}
+
+/// Where a moved cue goes: just before or after another cue, at that
+/// cue's level, or last in a group.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Spot {
+    Before(String),
+    After(String),
+    Into(String),
 }
 
 impl Edit {
     /// Whether it changes which cues there are, or where.
     pub fn is_structural(&self) -> bool {
-        matches!(self, Edit::Insert { .. } | Edit::Delete { .. })
+        matches!(
+            self,
+            Edit::Insert { .. }
+                | Edit::Delete { .. }
+                | Edit::Move { .. }
+                | Edit::Group { .. }
+                | Edit::Ungroup { .. }
+        )
     }
 }
 
@@ -364,29 +392,110 @@ pub fn apply(doc: &mut Value, show: &Show, edit: &Edit) -> Result<()> {
             let found = show
                 .find(cue)
                 .ok_or_else(|| EditError(format!("no cue {cue:?}")))?;
-            let pointing = pointing_at(show, found);
-            if !pointing.is_empty() {
+            let mut inside = Vec::new();
+            ids_in(found, &mut inside);
+            refuse_if_pointed_at(show, found, &inside, "deleted")?;
+            take(doc, show, cue)?;
+            Ok(())
+        }
+        Edit::Move { cue, to } => {
+            let found = show
+                .find(cue)
+                .ok_or_else(|| EditError(format!("no cue {cue:?}")))?;
+            let (anchor, into) = match to {
+                Spot::Before(a) | Spot::After(a) => (a, false),
+                Spot::Into(g) => (g, true),
+            };
+            let target = show
+                .find(anchor)
+                .ok_or_else(|| EditError(format!("no cue {anchor:?}")))?;
+            let mut inside = Vec::new();
+            ids_in(found, &mut inside);
+            if anchor == cue && !into {
+                return Ok(()); // just before or after itself: where it is
+            }
+            if inside.contains(&anchor.as_str()) {
                 return Err(EditError(format!(
-                    "{} can't be deleted: {} {} at it. Retarget or delete {} first.",
-                    found.label(),
-                    pointing.join(", "),
-                    if pointing.len() == 1 {
-                        "points"
-                    } else {
-                        "point"
-                    },
-                    if pointing.len() == 1 { "that" } else { "those" },
+                    "{} can't go inside itself",
+                    found.label()
                 )));
             }
-            let place = place(show, cue).ok_or_else(|| EditError(format!("no cue {cue:?}")))?;
+            let mut dest = place(show, anchor).ok_or_else(|| lost(anchor))?;
+            match to {
+                Spot::Before(_) => {}
+                Spot::After(_) => *dest.last_mut().expect("a place") += 1,
+                Spot::Into(_) => {
+                    if !matches!(target.kind, CueKind::Group { .. }) {
+                        return Err(EditError(format!("{} isn't a group", target.label())));
+                    }
+                    dest.push(target.children().len());
+                }
+            }
+            let src = place(show, cue).ok_or_else(|| lost(cue))?;
+            let value = take(doc, show, cue)?;
+            // Taking it out moves later cues at its level (and what's in them) up one.
+            let n = src.len();
+            if dest.len() >= n && dest[..n - 1] == src[..n - 1] && dest[n - 1] > src[n - 1] {
+                dest[n - 1] -= 1;
+            }
+            let (parent, last) = dest.split_at(dest.len() - 1);
+            let siblings = siblings_mut(doc, parent, anchor)?;
+            let at = last[0].min(siblings.len());
+            siblings.insert(at, value);
+            Ok(())
+        }
+        Edit::Group { cue, group } => {
+            let Some(mut group) = group.as_mapping().cloned() else {
+                return Err(EditError("a group is a mapping".into()));
+            };
+            if group.get("type").and_then(Value::as_str) != Some("group") {
+                return Err(EditError("a group's type is group".into()));
+            }
+            let place = place(show, cue).ok_or_else(|| lost(cue))?;
             let (parent, last) = place.split_at(place.len() - 1);
             let siblings = siblings_mut(doc, parent, cue)?;
-            if last[0] >= siblings.len() {
-                return Err(EditError(format!(
-                    "cue {cue:?} isn't where the show says it is"
-                )));
+            let slot = siblings.get_mut(last[0]).ok_or_else(|| lost(cue))?;
+            let value = std::mem::replace(slot, Value::Null);
+            let key = key_of(&group, "cues").unwrap_or_else(|| Value::String("cues".into()));
+            group.insert(key, Value::Sequence(vec![value]));
+            *slot = Value::Mapping(group);
+            Ok(())
+        }
+        Edit::Ungroup { group } => {
+            let found = show
+                .find(group)
+                .ok_or_else(|| EditError(format!("no cue {group:?}")))?;
+            if !matches!(found.kind, CueKind::Group { .. }) {
+                return Err(EditError(format!("{} isn't a group", found.label())));
             }
-            siblings.remove(last[0]);
+            refuse_if_pointed_at(show, found, &[group.as_str()], "ungrouped")?;
+            let place = place(show, group).ok_or_else(|| lost(group))?;
+            let (parent, last) = place.split_at(place.len() - 1);
+            let siblings = siblings_mut(doc, parent, group)?;
+            let value = siblings.get(last[0]).ok_or_else(|| lost(group))?;
+            let cues = value
+                .as_mapping()
+                .and_then(|m| key_of(m, "cues").and_then(|k| m.get(&k)))
+                .and_then(Value::as_sequence)
+                .cloned()
+                .unwrap_or_default();
+            siblings.splice(last[0]..=last[0], cues);
+            Ok(())
+        }
+        Edit::File { cue, file } => {
+            let found = show
+                .find(cue)
+                .ok_or_else(|| EditError(format!("no cue {cue:?}")))?;
+            if found.media().is_none() {
+                return Err(EditError(format!("{} has no file", found.label())));
+            }
+            if file.trim().is_empty() {
+                return Err(EditError("which file?".into()));
+            }
+            let map = cue_mapping(doc, show, cue)?;
+            set_in(map, &["file".to_string()], file.as_str().into(), cue)?;
+            remove_in(map, &["source".to_string()]);
+            remove_in(map, &["sha256".to_string()]);
             Ok(())
         }
         Edit::Send { cue, output, send } => {
@@ -508,43 +617,218 @@ fn siblings_mut<'a>(doc: &'a mut Value, parent: &[usize], who: &str) -> Result<&
     }
 }
 
-/// Cues outside `cue` (and a group's cues) that point into it: by target or trigger.
-fn pointing_at(show: &Show, cue: &Cue) -> Vec<String> {
-    fn ids<'a>(cue: &'a Cue, out: &mut Vec<&'a str>) {
-        out.push(&cue.id);
-        for c in cue.children() {
-            ids(c, out);
-        }
+fn lost(id: &str) -> EditError {
+    EditError(format!("cue {id:?} isn't where the show says it is"))
+}
+
+/// Take a cue's mapping out of the document.
+fn take(doc: &mut Value, show: &Show, id: &str) -> Result<Value> {
+    let place = place(show, id).ok_or_else(|| EditError(format!("no cue {id:?}")))?;
+    let (parent, last) = place.split_at(place.len() - 1);
+    let siblings = siblings_mut(doc, parent, id)?;
+    if last[0] >= siblings.len() {
+        return Err(lost(id));
     }
-    let mut inside = Vec::new();
-    ids(cue, &mut inside);
-    show.walk()
+    Ok(siblings.remove(last[0]))
+}
+
+/// A cue's id and its cues' ids, all the way down.
+fn ids_in<'a>(cue: &'a Cue, out: &mut Vec<&'a str>) {
+    out.push(&cue.id);
+    for c in cue.children() {
+        ids_in(c, out);
+    }
+}
+
+/// The cue a cue acts on (start, stop, pause and fade cues).
+fn target_of(cue: &Cue) -> Option<&String> {
+    match &cue.kind {
+        CueKind::Start { target } | CueKind::Stop { target } | CueKind::Pause { target } => {
+            Some(target)
+        }
+        CueKind::Fade(f) => Some(&f.target),
+        _ => None,
+    }
+}
+
+/// Refuse to `what` (delete, ungroup) `cue` while cues other than `inside`
+/// point at any of `inside`, by target or trigger, naming them.
+fn refuse_if_pointed_at(show: &Show, cue: &Cue, inside: &[&str], what: &str) -> Result<()> {
+    let pointing: Vec<String> = show
+        .walk()
         .into_iter()
         .filter(|c| !inside.contains(&c.id.as_str()))
         .filter(|c| {
-            let target = match &c.kind {
-                CueKind::Start { target }
-                | CueKind::Stop { target }
-                | CueKind::Pause { target } => Some(target),
-                CueKind::Fade(f) => Some(&f.target),
-                _ => None,
-            };
-            target.is_some_and(|t| inside.contains(&t.as_str()))
+            target_of(c).is_some_and(|t| inside.contains(&t.as_str()))
                 || c.triggers.iter().any(|t| match t {
                     Trigger::Cue { cue, .. } => inside.contains(&cue.as_str()),
                     _ => false,
                 })
         })
         .map(|c| c.label())
-        .collect()
+        .collect();
+    if pointing.is_empty() {
+        return Ok(());
+    }
+    let one = pointing.len() == 1;
+    Err(EditError(format!(
+        "{} can't be {what}: {} {} at it. Retarget or delete {} first.",
+        cue.label(),
+        pointing.join(", "),
+        if one { "points" } else { "point" },
+        if one { "that" } else { "those" },
+    )))
+}
+
+/// The cues at a place in the show (`[list]`, or `[list, i, ...]` a
+/// group's), and the group they're in.
+fn cues_at<'a>(show: &'a Show, parent: &[usize]) -> Option<(&'a [Cue], Option<&'a Cue>)> {
+    let mut cues: &[Cue] = &show.cue_lists.get(parent[0])?.cues;
+    let mut group = None;
+    for &i in &parent[1..] {
+        let g = cues.get(i)?;
+        cues = g.children();
+        group = Some(g);
+    }
+    Some((cues, group))
+}
+
+/// Where Move Up (or Move Down) takes a cue: past the cue before (after) it
+/// at its level; the first (last) cue in a group goes out, just before
+/// (after) the group.
+pub fn nudge(show: &Show, cue: &str, up: bool) -> Result<Spot> {
+    let found = show
+        .find(cue)
+        .ok_or_else(|| EditError(format!("no cue {cue:?}")))?;
+    let place = place(show, cue).ok_or_else(|| lost(cue))?;
+    let (parent, last) = place.split_at(place.len() - 1);
+    let (siblings, group) = cues_at(show, parent).ok_or_else(|| lost(cue))?;
+    let i = last[0];
+    let spot = if up {
+        match (i.checked_sub(1).and_then(|j| siblings.get(j)), group) {
+            (Some(before), _) => Spot::Before(before.id.clone()),
+            (None, Some(g)) => Spot::Before(g.id.clone()),
+            (None, None) => return Err(EditError(format!("{} is first", found.label()))),
+        }
+    } else {
+        match (siblings.get(i + 1), group) {
+            (Some(after), _) => Spot::After(after.id.clone()),
+            (None, Some(g)) => Spot::After(g.id.clone()),
+            (None, None) => return Err(EditError(format!("{} is last", found.label()))),
+        }
+    };
+    Ok(spot)
+}
+
+/// The edit that duplicates a cue (a group with its cues) just after it,
+/// and the copy's id. Each cue in the copy gets a new id; those numbered in
+/// the original get free numbers after it. Targets and cue triggers in the
+/// copy that pointed inside the original point at the copies; others are
+/// kept.
+pub fn duplicate(doc: &Document, cue: &str) -> Result<(Edit, String)> {
+    let show = doc.show();
+    let found = show
+        .find(cue)
+        .ok_or_else(|| EditError(format!("no cue {cue:?}")))?;
+    let place = place(show, cue).ok_or_else(|| lost(cue))?;
+    let list = show.cue_lists[place[0]].id.clone();
+    let mut at = doc
+        .value
+        .get("cue_lists")
+        .and_then(|l| l.get(place[0]))
+        .ok_or_else(|| lost(cue))?;
+    for &i in &place[1..] {
+        at = at
+            .get("cues")
+            .and_then(|c| c.get(i))
+            .ok_or_else(|| lost(cue))?;
+    }
+    let mut copy = at.clone();
+
+    let mut old = Vec::new();
+    ids_in(found, &mut old);
+    let ids: std::collections::HashMap<String, String> =
+        old.iter().map(|id| (id.to_string(), new_id())).collect();
+    fn numbered(cue: &Cue) -> usize {
+        usize::from(!cue.number.trim().is_empty())
+            + cue.children().iter().map(numbered).sum::<usize>()
+    }
+    let numbers = next_numbers(show, &list, Some(cue), numbered(found));
+
+    struct Renew<'a> {
+        ids: &'a std::collections::HashMap<String, String>,
+        numbers: std::vec::IntoIter<String>,
+    }
+    fn renew(value: &mut Value, cue: &Cue, r: &mut Renew) -> Result<()> {
+        let map = value.as_mapping_mut().ok_or_else(|| lost(&cue.id))?;
+        set_in(map, &["id".into()], r.ids[&cue.id].as_str().into(), &cue.id)?;
+        if !cue.number.trim().is_empty() {
+            match r.numbers.next().filter(|n| !n.is_empty()) {
+                Some(n) => set_in(map, &["number".into()], n.into(), &cue.id)?,
+                None => remove_in(map, &["number".into()]),
+            }
+        }
+        if let Some(k) = key_of(map, "target")
+            && let Some(new) = map
+                .get(&k)
+                .and_then(Value::as_str)
+                .and_then(|t| r.ids.get(t))
+        {
+            map.insert(k, new.as_str().into());
+        }
+        if let Some(k) = key_of(map, "triggers")
+            && let Some(Value::Sequence(triggers)) = map.get_mut(&k)
+        {
+            for t in triggers.iter_mut().filter_map(Value::as_mapping_mut) {
+                let is_cue = t.get("type").and_then(Value::as_str) == Some("cue");
+                if let Some(k) = key_of(t, "cue")
+                    && is_cue
+                    && let Some(new) = t.get(&k).and_then(Value::as_str).and_then(|c| r.ids.get(c))
+                {
+                    t.insert(k, new.as_str().into());
+                }
+            }
+        }
+        if let Some(k) = key_of(map, "cues")
+            && let Some(Value::Sequence(cues)) = map.get_mut(&k)
+        {
+            for (v, c) in cues.iter_mut().zip(cue.children()) {
+                renew(v, c, r)?;
+            }
+        }
+        Ok(())
+    }
+    renew(
+        &mut copy,
+        found,
+        &mut Renew {
+            ids: &ids,
+            numbers: numbers.into_iter(),
+        },
+    )?;
+    let id = ids[cue].clone();
+    Ok((
+        Edit::Insert {
+            list,
+            after: Some(cue.to_string()),
+            cue: copy,
+        },
+        id,
+    ))
 }
 
 /// A number for a cue added after `after` in `list` (at its end if None):
 /// after 3, 4 if that's free and comes before the next numbered cue, else
 /// one between (3.5). "" if none fits in three decimals.
 pub fn next_number(show: &Show, list: &str, after: Option<&str>) -> String {
+    next_numbers(show, list, after, 1).pop().unwrap_or_default()
+}
+
+/// `count` numbers in a row for cues added after `after` (as
+/// [`next_number`]), each after the one before; "" where none fits.
+pub fn next_numbers(show: &Show, list: &str, after: Option<&str>, count: usize) -> Vec<String> {
     let Some(l) = show.cue_lists.iter().find(|l| l.id == list) else {
-        return String::new();
+        return vec![String::new(); count];
     };
     fn flat<'a>(cues: &'a [Cue], out: &mut Vec<&'a Cue>) {
         for c in cues {
@@ -573,9 +857,26 @@ pub fn next_number(show: &Show, list: &str, after: Option<&str>) -> String {
         Some(i) => cues.split_at(i + 1),
         None => (&cues[..], &[][..]),
     };
-    let low = before.iter().rev().find_map(|c| numeric(c)).unwrap_or(0.0);
+    let mut low = before.iter().rev().find_map(|c| numeric(c)).unwrap_or(0.0);
     let high = rest.iter().find_map(|c| numeric(c));
-    let used: Vec<f64> = show.walk().into_iter().filter_map(numeric).collect();
+    let mut used: Vec<f64> = show.walk().into_iter().filter_map(numeric).collect();
+    let mut out = Vec::new();
+    for _ in 0..count {
+        match free_number(low, high, &used) {
+            Some((n, text)) => {
+                used.push(n);
+                low = n;
+                out.push(text);
+            }
+            None => out.push(String::new()),
+        }
+    }
+    out
+}
+
+/// A number after `low` and before `high` that isn't `used`: the next whole
+/// number if one fits, else the middle of the gap (3.5), to three decimals.
+fn free_number(low: f64, high: Option<f64>, used: &[f64]) -> Option<(f64, String)> {
     for decimals in 0..=3 {
         let step = 10f64.powi(-decimals);
         let first = (low / step + 1e-9).floor() as i64 + 1;
@@ -597,10 +898,11 @@ pub fn next_number(show: &Show, list: &str, after: Option<&str>) -> String {
         };
         tries.retain(|&k| !used.iter().any(|u| (u - k as f64 * step).abs() < 1e-9));
         if let Some(&k) = tries.first() {
-            return format!("{:.*}", decimals as usize, k as f64 * step);
+            let n = k as f64 * step;
+            return Some((n, format!("{:.*}", decimals as usize, n)));
         }
     }
-    String::new()
+    None
 }
 
 /// A new cue's id: random, in UUID form, as cute's editor makes them.
@@ -1207,5 +1509,191 @@ cue_lists: [{id: main, cues: [
             .unwrap();
         assert_eq!(d.can_undo(), before);
         assert_eq!(d.undo.len(), 1);
+    }
+
+    const STRUCTURE: &str = "cute: 1
+cue_lists: [{id: main, cues: [
+  {type: audio, id: a, number: 1, file: a.wav, sha256: abc123, source: 'https://example.com/a.wav'},
+  {type: group, id: g, number: 2, cues: [
+    {type: audio, id: b, number: 2.1, file: b.wav},
+    {type: fade, id: fb, number: 2.2, target: b, level: -10},
+    {type: memo, id: m, triggers: [{type: cue, cue: b, event: end}]}]},
+  {type: stop, id: s, number: 3, target: a},
+  {type: memo, id: z, number: 4}]}]";
+
+    fn moved(cue: &str, to: Spot) -> Edit {
+        Edit::Move {
+            cue: cue.into(),
+            to,
+        }
+    }
+
+    fn before(id: &str) -> Spot {
+        Spot::Before(id.into())
+    }
+
+    fn after(id: &str) -> Spot {
+        Spot::After(id.into())
+    }
+
+    fn into(id: &str) -> Spot {
+        Spot::Into(id.into())
+    }
+
+    #[test]
+    fn cues_move_before_after_and_into_groups() {
+        let mut d = Document::parse(STRUCTURE).unwrap();
+        let start = ids(d.show());
+        assert!(moved("a", into("g")).is_structural());
+        // Into a group (last), and to later and earlier places at other levels.
+        d.apply(&moved("a", into("g"))).unwrap();
+        assert_eq!(ids(d.show()), ["g", "b", "fb", "m", "a", "s", "z"]);
+        d.apply(&moved("a", after("s"))).unwrap();
+        assert_eq!(ids(d.show()), ["g", "b", "fb", "m", "s", "a", "z"]);
+        d.apply(&moved("z", before("b"))).unwrap();
+        assert_eq!(ids(d.show()), ["g", "z", "b", "fb", "m", "s", "a"]);
+        d.apply(&moved("z", before("g"))).unwrap();
+        assert_eq!(ids(d.show()), ["z", "g", "b", "fb", "m", "s", "a"]);
+        // A group moves with its cues; what pointed at them still does.
+        d.apply(&moved("g", after("a"))).unwrap();
+        assert_eq!(ids(d.show()), ["z", "s", "a", "g", "b", "fb", "m"]);
+        assert!(matches!(&d.show().find("fb").unwrap().kind, CueKind::Fade(f) if f.target == "b"));
+        // Just before or after itself is where it is: no edit.
+        let undos = d.undo.len();
+        d.apply(&moved("a", before("a"))).unwrap();
+        d.apply(&moved("a", after("a"))).unwrap();
+        assert_eq!(d.undo.len(), undos);
+        // Refused: a group into itself or its own cues, into what isn't a group.
+        let err = d.apply(&moved("g", into("g"))).unwrap_err();
+        assert!(err.0.contains("cue 2 can't go inside itself"), "{err}");
+        assert!(d.apply(&moved("g", before("fb"))).is_err());
+        let err = d.apply(&moved("a", into("s"))).unwrap_err();
+        assert!(err.0.contains("cue 3 isn't a group"), "{err}");
+        assert!(d.apply(&moved("a", after("nope"))).is_err());
+        // One undo each.
+        for _ in 0..5 {
+            d.undo();
+        }
+        assert_eq!(ids(d.show()), start);
+        assert!(!d.changed());
+    }
+
+    #[test]
+    fn move_up_and_down_go_past_the_next_cue_and_out_of_groups() {
+        let show = crate::show::load_str(STRUCTURE).unwrap();
+        let nudged = |cue: &str, up: bool| nudge(&show, cue, up);
+        assert_eq!(nudged("fb", true).unwrap(), before("b"));
+        assert_eq!(nudged("fb", false).unwrap(), after("m"));
+        assert_eq!(nudged("b", true).unwrap(), before("g")); // first in its group: out
+        assert_eq!(nudged("m", false).unwrap(), after("g")); // last in its group: out
+        assert_eq!(nudged("a", false).unwrap(), after("g")); // past the whole group
+        assert_eq!(nudged("s", true).unwrap(), before("g"));
+        assert!(nudged("a", true).unwrap_err().0.contains("cue 1 is first"));
+        assert!(nudged("z", false).unwrap_err().0.contains("cue 4 is last"));
+    }
+
+    #[test]
+    fn a_cue_is_grouped_and_a_group_ungrouped_in_its_place() {
+        let mut d = Document::parse(STRUCTURE).unwrap();
+        let original = d.value().clone();
+        let mut group = new_cue("group", "g2", "", None, None);
+        group
+            .as_mapping_mut()
+            .unwrap()
+            .insert("name".into(), "Group".into());
+        d.apply(&Edit::Group {
+            cue: "s".into(),
+            group,
+        })
+        .unwrap();
+        assert_eq!(ids(d.show()), ["a", "g", "b", "fb", "m", "g2", "s", "z"]);
+        let g2 = &d.value()["cue_lists"][0]["cues"][2];
+        assert_eq!(g2["name"], "Group");
+        assert_eq!(g2["cues"][0]["target"], "a"); // the cue as it was
+        // Ungrouping puts its cues back where it was.
+        d.apply(&Edit::Ungroup { group: "g2".into() }).unwrap();
+        assert_eq!(d.value(), &original);
+        d.apply(&Edit::Ungroup { group: "g".into() }).unwrap();
+        assert_eq!(ids(d.show()), ["a", "b", "fb", "m", "s", "z"]);
+        d.undo();
+        // Refused: not a group; a group other cues point at.
+        let err = d.apply(&Edit::Ungroup { group: "a".into() }).unwrap_err();
+        assert!(err.0.contains("cue 1 isn't a group"), "{err}");
+        d.apply(&Edit::Insert {
+            list: "main".into(),
+            after: None,
+            cue: new_cue("stop", "sg", "5", None, Some("g")),
+        })
+        .unwrap();
+        let err = d.apply(&Edit::Ungroup { group: "g".into() }).unwrap_err();
+        assert!(
+            err.0
+                .contains("cue 2 can't be ungrouped: cue 5 points at it"),
+            "{err}"
+        );
+        let not_a_group = Edit::Group {
+            cue: "a".into(),
+            group: new_cue("memo", "x", "", None, None),
+        };
+        assert!(d.apply(&not_a_group).is_err());
+    }
+
+    #[test]
+    fn a_duplicate_gets_new_ids_and_numbers_and_points_inside_itself() {
+        let mut d = Document::parse(STRUCTURE).unwrap();
+        let (edit, copy) = duplicate(&d, "g").unwrap();
+        assert!(edit.is_structural());
+        d.apply(&edit).unwrap();
+        let all = ids(d.show());
+        assert_eq!(all.len(), 11); // the group and its three cues, again
+        assert_eq!(all[5], copy); // just after the group and its cues
+        let g = d.show().find(&copy).unwrap();
+        assert_eq!(g.number, "2.6"); // between 2.2 and 3
+        let kids = g.children();
+        assert_eq!(
+            kids.iter().map(|c| c.number.as_str()).collect::<Vec<_>>(),
+            ["2.8", "2.9", ""] // the memo had none
+        );
+        assert!(
+            kids.iter()
+                .all(|c| !["b", "fb", "m"].contains(&c.id.as_str()))
+        );
+        // Inside the copy, the fade and the trigger point at the copy's sound.
+        let b2 = kids[0].id.clone();
+        assert!(matches!(&kids[1].kind, CueKind::Fade(f) if f.target == b2));
+        assert!(matches!(&kids[2].triggers[0], Trigger::Cue { cue, .. } if *cue == b2));
+        // The original is as it was.
+        assert!(matches!(&d.show().find("fb").unwrap().kind, CueKind::Fade(f) if f.target == "b"));
+        // A cue pointing outside keeps its target; one cue gets one number.
+        let (edit, copy) = duplicate(&d, "s").unwrap();
+        d.apply(&edit).unwrap();
+        let s2 = d.show().find(&copy).unwrap();
+        assert!(matches!(&s2.kind, CueKind::Stop { target } if target == "a"));
+        assert_eq!(s2.number, "3.5");
+        assert_eq!(d.show().find("s").unwrap().number, "3");
+        d.undo();
+        d.undo();
+        assert!(!d.changed());
+    }
+
+    #[test]
+    fn a_new_file_drops_what_was_about_the_old_one() {
+        let mut d = Document::parse(STRUCTURE).unwrap();
+        let edit = Edit::File {
+            cue: "a".into(),
+            file: "media/rain.wav".into(),
+        };
+        assert!(!edit.is_structural());
+        d.apply(&edit).unwrap();
+        let a = &d.value()["cue_lists"][0]["cues"][0];
+        assert_eq!(a["file"], "media/rain.wav");
+        assert!(a.get("sha256").is_none() && a.get("source").is_none());
+        let err = d
+            .apply(&Edit::File {
+                cue: "z".into(),
+                file: "x.wav".into(),
+            })
+            .unwrap_err();
+        assert!(err.0.contains("cue 4 has no file"), "{err}");
     }
 }

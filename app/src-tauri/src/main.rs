@@ -11,7 +11,7 @@ mod video;
 use control::{Command, EditView, OpenError, Patch, PatchHow, SaveProblem, ShowView};
 use cute_audio::patch_file::{self, PatchFile};
 use editing::{CueDetail, EditRequest};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
@@ -129,6 +129,57 @@ fn add_cue(
 #[tauri::command(async)]
 fn delete_cue(control: State<'_, Control>, cue: String) -> Result<EditView, String> {
     ask_edit(&control, control::Change::Delete(cue))
+}
+
+/// Where the window moves a cue: `{"before": id}`, `{"after": id}` or
+/// `{"into": group}` (last in it).
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SpotRequest {
+    Before(String),
+    After(String),
+    Into(String),
+}
+
+/// Move a cue (a group with its cues). Not while cues run.
+#[tauri::command(async)]
+fn move_cue(control: State<'_, Control>, cue: String, to: SpotRequest) -> Result<EditView, String> {
+    let to = match to {
+        SpotRequest::Before(id) => control::Spot::Before(id),
+        SpotRequest::After(id) => control::Spot::After(id),
+        SpotRequest::Into(id) => control::Spot::Into(id),
+    };
+    ask_edit(&control, control::Change::Move { cue, to })
+}
+
+/// Move Up (`up`) or Down: past the next cue at its level, or out of its group.
+#[tauri::command(async)]
+fn nudge_cue(control: State<'_, Control>, cue: String, up: bool) -> Result<EditView, String> {
+    ask_edit(&control, control::Change::Nudge { cue, up })
+}
+
+/// Put a cue in a new group (the view's `added`).
+#[tauri::command(async)]
+fn group_cue(control: State<'_, Control>, cue: String) -> Result<EditView, String> {
+    ask_edit(&control, control::Change::Group(cue))
+}
+
+/// Replace a group with its cues; refused while others point at the group.
+#[tauri::command(async)]
+fn ungroup_cue(control: State<'_, Control>, cue: String) -> Result<EditView, String> {
+    ask_edit(&control, control::Change::Ungroup(cue))
+}
+
+/// Copy a cue (a group with its cues) just after it (the view's `added`).
+#[tauri::command(async)]
+fn duplicate_cue(control: State<'_, Control>, cue: String) -> Result<EditView, String> {
+    ask_edit(&control, control::Change::Duplicate(cue))
+}
+
+/// Give a media cue another file (as picked); not while cues run.
+#[tauri::command(async)]
+fn change_file(control: State<'_, Control>, cue: String, file: String) -> Result<EditView, String> {
+    ask_edit(&control, control::Change::File { cue, file })
 }
 
 #[tauri::command(async)]
@@ -378,6 +429,12 @@ fn main() {
             keep_levels,
             add_cue,
             delete_cue,
+            move_cue,
+            nudge_cue,
+            group_cue,
+            ungroup_cue,
+            duplicate_cue,
+            change_file,
             undo_edit,
             redo_edit,
             save_show,
