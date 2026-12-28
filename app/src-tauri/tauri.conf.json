@@ -16,7 +16,8 @@
         "width": 1100,
         "height": 720,
         "minWidth": 640,
-        "minHeight": 400
+        "minHeight": 400,
+        "backgroundColor": "#15171c"
       }
     ],
     "security": {
