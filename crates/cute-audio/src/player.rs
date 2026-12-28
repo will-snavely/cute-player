@@ -8,7 +8,7 @@
 
 use crate::decode::{Clip, decode_sound};
 use crate::media::MediaFiles;
-use crate::mixer::{Command, Gains, Garbage, VoiceId};
+use crate::mixer::{Command, Gains, Garbage, Stretch, VoiceId};
 use crate::probe::container_length;
 use cute_engine::show::{Cue, CueKind, Show};
 use cute_engine::{CueOutput, Cx, Engine, EngineError, Event, EventKind, MediaInfo, Values};
@@ -569,6 +569,9 @@ impl CueOutput for AudioOutput {
                         rate: values.rate,
                         target: gains.clone(),
                         gains,
+                        stretch: playback
+                            .preserve_pitch
+                            .then(|| Box::new(Stretch::new(clip.rate, lane.rate))),
                     });
                 }
             }

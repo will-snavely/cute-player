@@ -548,7 +548,7 @@ function Playback({
             </label>
             <label
               className="check"
-              title="Keep the pitch when the rate changes. The player doesn't yet: its pitch follows the rate."
+              title="Keep the pitch when the rate changes. Off, the pitch follows the rate, like a tape played faster or slower."
             >
               <input
                 type="checkbox"
