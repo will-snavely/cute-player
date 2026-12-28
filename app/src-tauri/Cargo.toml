@@ -5,8 +5,7 @@ description = "Runs cute shows: the desktop app"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-# Newer than the rest: tauri-build before 2.8 can't find cargo's newer build-dir layout.
-rust-version = "1.92"
+rust-version.workspace = true
 
 [[bin]]
 name = "cute-player-app"
