@@ -148,15 +148,6 @@ fn check(path: &Path, options: &[&str]) -> ExitCode {
                 unsupported.push(format!("{}: {kind} triggers", cue.label()));
             }
         }
-        if cue
-            .playback()
-            .is_some_and(|p| p.rate != 1.0 && p.preserve_pitch)
-        {
-            unsupported.push(format!(
-                "{}: keeping pitch while changing rate",
-                cue.label()
-            ));
-        }
     }
     if !unsupported.is_empty() {
         println!("Not played yet by this version (timing still runs):");

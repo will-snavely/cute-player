@@ -12,6 +12,8 @@
 //! it), or jump.
 
 use crate::decode::Clip;
+use crate::stretch::Span;
+pub use crate::stretch::Stretch;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -34,6 +36,9 @@ pub enum Command {
         gains: Gains,
         /// A second copy of `gains` (the mixer can't allocate one).
         target: Gains,
+        /// Keep the pitch when the rate isn't 1 (`preserve_pitch`): the
+        /// stretch's state, made for this clip and the mixer's rate.
+        stretch: Option<Box<Stretch>>,
     },
     /// Glide to these gains, arriving at frame `at`.
     Gains {
@@ -83,6 +88,7 @@ impl Command {
 pub enum Garbage {
     Clip(Arc<Clip>),
     Gains(Gains),
+    Stretch(Box<Stretch>),
     Command(Command),
 }
 
@@ -101,9 +107,13 @@ struct Voice {
     rate: f64,
     rate_target: f64,
     rate_until: f64,
+    stretch: Option<Box<Stretch>>,
     paused: bool,
     done: bool,
 }
+
+/// The most file channels a stretched voice mixes (more play at the rate's pitch).
+const MAX_STRETCH_CHANNELS: usize = 64;
 
 pub const MAX_VOICES: usize = 256;
 const MAX_PENDING: usize = 4096;
@@ -202,6 +212,9 @@ impl Mixer {
             for voice in &mut self.voices {
                 if !voice.done && !voice.paused {
                     voice.step(by, self.rate);
+                    if let Some(stretch) = &mut voice.stretch {
+                        stretch.reset();
+                    }
                 }
             }
         }
@@ -244,6 +257,9 @@ impl Mixer {
                 self.discard(Garbage::Clip(voice.clip));
                 self.discard(Garbage::Gains(voice.gains));
                 self.discard(Garbage::Gains(voice.target));
+                if let Some(stretch) = voice.stretch {
+                    self.discard(Garbage::Stretch(stretch));
+                }
             } else {
                 i += 1;
             }
@@ -275,12 +291,16 @@ impl Mixer {
                 rate,
                 gains,
                 target,
+                stretch,
                 ..
             } => {
                 if self.voices.len() == self.voices.capacity() {
                     self.discard(Garbage::Clip(clip));
                     self.discard(Garbage::Gains(gains));
                     self.discard(Garbage::Gains(target));
+                    if let Some(stretch) = stretch {
+                        self.discard(Garbage::Stretch(stretch));
+                    }
                     return;
                 }
                 let end = end.min(clip.frames() as f64);
@@ -298,6 +318,7 @@ impl Mixer {
                     rate,
                     rate_target: rate,
                     rate_until: now,
+                    stretch,
                     paused: false,
                     done: start >= end,
                 });
@@ -362,6 +383,36 @@ impl Voice {
 
         let clip = &self.clip;
         let channels = clip.channels as usize;
+        if let Some(stretch) = &mut self.stretch
+            && channels <= MAX_STRETCH_CHANNELS
+        {
+            let span = Span {
+                clip,
+                start: self.start,
+                end: self.end,
+                looped: self.looped,
+            };
+            let natural = step * f64::from(clip.rate) / f64::from(out_rate.max(1));
+            let mut frame = [0.0f32; MAX_STRETCH_CHANNELS];
+            let frame = &mut frame[..channels];
+            if stretch.frame(
+                &span,
+                self.pos,
+                (self.rate, self.rate_target),
+                natural,
+                frame,
+            ) {
+                for (f, &s) in frame.iter().enumerate() {
+                    if s != 0.0 {
+                        for (o, out) in out.iter_mut().enumerate() {
+                            *out += self.gains[o * channels + f] * s;
+                        }
+                    }
+                }
+                self.step(step, out_rate);
+                return;
+            }
+        }
         let frames = clip.frames();
         let index = self.pos.floor() as usize;
         let frac = (self.pos - self.pos.floor()) as f32;
@@ -440,6 +491,7 @@ mod tests {
             rate: 1.0,
             gains: gains.clone().into_boxed_slice(),
             target: gains.into_boxed_slice(),
+            stretch: None,
         }
     }
 
@@ -553,5 +605,121 @@ mod tests {
         for (a, e) in out.iter().zip(expected) {
             assert!((a - e).abs() < 1e-6, "{out:?}");
         }
+    }
+
+    const SR: u32 = 8000;
+
+    /// `seconds` of a 440 Hz sine at `SR`.
+    fn sine(seconds: f64) -> Arc<Clip> {
+        let frames = (seconds * f64::from(SR)) as usize;
+        Arc::new(Clip {
+            rate: SR,
+            channels: 1,
+            samples: (0..frames)
+                .map(|i| (std::f64::consts::TAU * 440.0 * i as f64 / f64::from(SR)).sin() as f32)
+                .collect(),
+        })
+    }
+
+    fn sine_start(clip: &Arc<Clip>, rate: f64, keep_pitch: bool) -> Command {
+        let mut cmd = start(1, clip, 0, vec![1.0]);
+        if let Command::Start {
+            rate: r, stretch, ..
+        } = &mut cmd
+        {
+            *r = rate;
+            *stretch = keep_pitch.then(|| Box::new(Stretch::new(SR, SR)));
+        }
+        cmd
+    }
+
+    /// The frequency of `s`, from its rising zero crossings.
+    fn frequency(s: &[f32]) -> f64 {
+        let rising = s.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count();
+        rising as f64 * f64::from(SR) / s.len() as f64
+    }
+
+    fn rms(s: &[f32]) -> f64 {
+        (s.iter().map(|&x| f64::from(x) * f64::from(x)).sum::<f64>() / s.len() as f64).sqrt()
+    }
+
+    fn render_secs(mixer: &mut Mixer, seconds: f64) -> Vec<f32> {
+        let mut out = vec![0.0; (seconds * f64::from(SR)) as usize];
+        mixer.render(&mut out);
+        out
+    }
+
+    #[test]
+    fn keeping_pitch_keeps_the_pitch_and_the_timing() {
+        let clip = sine(2.0);
+        for (keep, pitch) in [(true, 440.0), (false, 660.0)] {
+            let (mut mixer, mut tx, _rx) = mixer(SR, 1);
+            tx.push(sine_start(&clip, 1.5, keep)).ok().unwrap();
+            let out = render_secs(&mut mixer, 1.3);
+            let heard = frequency(&out[800..]);
+            assert!(
+                (heard - pitch).abs() < pitch * 0.02,
+                "keep {keep}: {heard} Hz"
+            );
+            let level = rms(&out[800..]);
+            assert!((level - 0.707).abs() < 0.08, "keep {keep}: level {level}");
+            // Two seconds at 1.5 times: over at 1.333 s, either way.
+            assert_eq!(mixer.playing(), 1);
+            render_secs(&mut mixer, 0.05);
+            assert_eq!(mixer.playing(), 0, "keep {keep}");
+        }
+    }
+
+    #[test]
+    fn keeping_pitch_at_rate_one_changes_nothing() {
+        let clip = sine(0.5);
+        let mut heard = vec![];
+        for keep in [false, true] {
+            let (mut mixer, mut tx, _rx) = mixer(SR, 1);
+            tx.push(sine_start(&clip, 1.0, keep)).ok().unwrap();
+            heard.push(render_secs(&mut mixer, 0.6));
+        }
+        assert_eq!(heard[0], heard[1]);
+    }
+
+    #[test]
+    fn keeping_pitch_through_a_rate_glide_and_back() {
+        let clip = sine(4.0);
+        let mut heard = vec![];
+        for keep in [false, true] {
+            let (mut mixer, mut tx, _rx) = mixer(SR, 1);
+            tx.push(sine_start(&clip, 1.0, keep)).ok().unwrap();
+            let mut out = render_secs(&mut mixer, 0.2);
+            tx.push(Command::Rate {
+                id: 1,
+                at: SR as u64,
+                rate: 0.7,
+            })
+            .ok()
+            .unwrap();
+            out.extend(render_secs(&mut mixer, 1.0));
+            tx.push(Command::Rate {
+                id: 1,
+                at: 2 * SR as u64,
+                rate: 1.0,
+            })
+            .ok()
+            .unwrap();
+            out.extend(render_secs(&mut mixer, 1.5));
+            heard.push(out);
+        }
+        let (plain, kept) = (&heard[0], &heard[1]);
+        assert!(kept.iter().all(|s| s.is_finite()));
+        // Steady level and pitch all through (the plain sound drops to 308 Hz).
+        for window in kept[..(2.2 * f64::from(SR)) as usize].chunks(800) {
+            let level = rms(window);
+            assert!((level - 0.707).abs() < 0.1, "level {level}");
+            let f = frequency(window);
+            assert!((f - 440.0).abs() < 15.0, "{f} Hz");
+        }
+        assert!(frequency(&plain[7200..8000]) < 330.0);
+        // Back at rate 1 it is the plain sound again, frame for frame.
+        let after = (2.1 * f64::from(SR)) as usize;
+        assert_eq!(&kept[after..], &plain[after..]);
     }
 }

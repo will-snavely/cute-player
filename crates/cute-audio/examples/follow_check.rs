@@ -86,6 +86,7 @@ fn main() -> Result<(), String> {
                     rate: 1.0,
                     gains: gains(ch),
                     target: gains(ch),
+                    stretch: None,
                 });
             }
             id += 1;
