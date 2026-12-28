@@ -20,7 +20,9 @@ default-members = [
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/will-snavely/cute-player"
-rust-version = "1.88"
+# The app's Tauri crates need 1.94 (they must match the window's @tauri-apps
+# packages, or `tauri build` refuses).
+rust-version = "1.94"
 
 [workspace.dependencies]
 cute-engine = { path = "crates/cute-engine" }
