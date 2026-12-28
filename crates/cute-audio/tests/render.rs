@@ -255,8 +255,13 @@ fn missing_media_names_the_cue() {
     .unwrap();
     let files = MediaFiles::new(&show, Path::new("/nonexistent/show.yaml"));
     let errors = load_media(&show, &files).unwrap_err();
+    // Joined the system's way: /nonexistent\nope.wav on Windows.
+    let looked = Path::new("/nonexistent").join("nope.wav");
     assert!(
-        errors[0].starts_with("cue 4: nope.wav not found (looked in /nonexistent/nope.wav"),
+        errors[0].starts_with(&format!(
+            "cue 4: nope.wav not found (looked in {}",
+            looked.display()
+        )),
         "{errors:?}"
     );
 }
