@@ -2,7 +2,7 @@
 //! as the inspector shows them (from the document as edited).
 
 use cute_audio::LoadedMedia;
-use cute_engine::edit::{self, Document, Edit, SendEdit};
+use cute_engine::edit::{self, Document, Edit, Part, SendEdit};
 use cute_engine::show::{self, ContinueMode, CueKind};
 use serde::{Deserialize, Serialize, Serializer};
 
@@ -99,6 +99,159 @@ impl From<EditRequest> for Edit {
                     .collect(),
             },
         }
+    }
+}
+
+/// A change to the show's setup, as the window sends it.
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SetupRequest {
+    /// Set (or, with no value, remove) the show's `title` or `media_dir`.
+    Setting {
+        name: String,
+        value: Option<serde_json::Value>,
+    },
+    /// Add an output or device (its mapping, id included), last.
+    Add {
+        part: PartName,
+        item: serde_json::Value,
+    },
+    /// Set (or remove) a field of one; `["id"]` renames it.
+    Field {
+        part: PartName,
+        id: String,
+        path: Vec<String>,
+        value: Option<serde_json::Value>,
+    },
+    Delete {
+        part: PartName,
+        id: String,
+    },
+    Move {
+        part: PartName,
+        id: String,
+        up: bool,
+    },
+}
+
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+pub enum PartName {
+    Output,
+    Device,
+}
+
+impl From<PartName> for Part {
+    fn from(p: PartName) -> Part {
+        match p {
+            PartName::Output => Part::Output,
+            PartName::Device => Part::Device,
+        }
+    }
+}
+
+impl From<SetupRequest> for Edit {
+    fn from(request: SetupRequest) -> Edit {
+        let json = |v: Option<serde_json::Value>| v.as_ref().map(edit::from_json);
+        match request {
+            SetupRequest::Setting { name, value } => Edit::Setting {
+                name,
+                value: json(value),
+            },
+            SetupRequest::Add { part, item } => Edit::AddPart {
+                part: part.into(),
+                item: edit::from_json(&item),
+            },
+            SetupRequest::Field {
+                part,
+                id,
+                path,
+                value,
+            } => Edit::PartField {
+                part: part.into(),
+                id,
+                path,
+                value: json(value),
+            },
+            SetupRequest::Delete { part, id } => Edit::DeletePart {
+                part: part.into(),
+                id,
+            },
+            SetupRequest::Move { part, id, up } => Edit::MovePart {
+                part: part.into(),
+                id,
+                up,
+            },
+        }
+    }
+}
+
+/// The show's setup, as the Show Setup window shows and edits it.
+#[derive(Serialize)]
+pub struct SetupDetail {
+    pub title: String,
+    /// As written; None: the default (beside the show).
+    pub media_dir: Option<String>,
+    pub outputs: Vec<OutputSetup>,
+    pub devices: Vec<DeviceSetup>,
+}
+
+#[derive(Serialize)]
+pub struct OutputSetup {
+    pub id: String,
+    pub name: String,
+    pub channels: Vec<String>,
+    /// Its channels are written as names (else as a count: 1, 2, ...).
+    pub named: bool,
+    /// The cues that send to it.
+    pub senders: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub struct DeviceSetup {
+    pub id: String,
+    pub name: String,
+    /// Output (`mains`) or output channel (`mains.L`) -> device channels, from 1.
+    pub routes: Vec<(String, Vec<u32>)>,
+}
+
+pub fn setup_detail(doc: &Document) -> SetupDetail {
+    let show = doc.show();
+    let value = doc.value();
+    let at = |keys: &[&str]| -> Option<&serde_yaml_ng::Value> {
+        keys.iter().try_fold(value, |v, k| v.get(*k))
+    };
+    SetupDetail {
+        title: show.title.clone(),
+        media_dir: at(&["media_dir"])
+            .and_then(|v| v.as_str())
+            .map(String::from),
+        outputs: show
+            .audio
+            .outputs
+            .iter()
+            .enumerate()
+            .map(|(i, o)| OutputSetup {
+                id: o.id.clone(),
+                name: o.name.clone(),
+                channels: o.channels.clone(),
+                named: at(&["audio", "outputs"])
+                    .and_then(|l| l.get(i))
+                    .and_then(|v| v.get("channels"))
+                    .is_some_and(|c| c.is_sequence()),
+                senders: cute_engine::setup::senders(show, &o.id),
+            })
+            .collect(),
+        devices: show
+            .audio
+            .devices
+            .iter()
+            .map(|d| DeviceSetup {
+                id: d.id.clone(),
+                name: d.name.clone(),
+                routes: d.routes.clone(),
+            })
+            .collect(),
     }
 }
 

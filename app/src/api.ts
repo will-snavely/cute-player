@@ -187,6 +187,48 @@ export interface EditView {
   can_redo: boolean;
   /** The cue just added (add_cue), to select. */
   added?: string | null;
+  /** The show as reopened, when the edit reopened it (a setup change): its interfaces, patch, warnings. */
+  reopened?: ShowView | null;
+}
+
+/** Which of the show's setup lists. */
+export type PartName = "output" | "device";
+
+/** A change to the show's setup (cute_engine::setup). */
+export type SetupRequest =
+  /** The show's title or media folder; null removes it. */
+  | { kind: "setting"; name: "title" | "media_dir"; value: unknown }
+  /** Add an output or device (its mapping, id included), last. */
+  | { kind: "add"; part: PartName; item: Record<string, unknown> }
+  /** Set (null: remove) a field; ["id"] renames it, and cue sends and routes follow. */
+  | { kind: "field"; part: PartName; id: string; path: string[]; value: unknown }
+  /** Refused for an output cues send to. */
+  | { kind: "delete"; part: PartName; id: string }
+  | { kind: "move"; part: PartName; id: string; up: boolean };
+
+export interface SetupDetail {
+  title: string;
+  /** As written; null: media beside the show. */
+  media_dir: string | null;
+  outputs: OutputSetup[];
+  devices: DeviceSetup[];
+}
+
+export interface OutputSetup {
+  id: string;
+  name: string;
+  channels: string[];
+  /** Channels written as names (else as a count). */
+  named: boolean;
+  /** The cues that send to it. */
+  senders: string[];
+}
+
+export interface DeviceSetup {
+  id: string;
+  name: string;
+  /** Output ("mains") or output channel ("mains.L") -> device channels, from 1. */
+  routes: [string, number[]][];
 }
 
 /** Why the show wasn't saved (save_show's error). */
@@ -410,6 +452,9 @@ export const player = {
   duplicateCue: (cue: string) => invoke<EditView>("duplicate_cue", { cue }),
   /** Give a media cue another file (a path as picked). */
   changeFile: (cue: string, file: string) => invoke<EditView>("change_file", { cue, file }),
+  /** Change the show's setup. A change to its audio or media folder reopens it: not while cues run. */
+  editSetup: (edit: SetupRequest) => invoke<EditView>("edit_setup", { edit }),
+  setupDetail: () => invoke<SetupDetail>("setup_detail"),
   undo: () => invoke<EditView>("undo_edit"),
   redo: () => invoke<EditView>("redo_edit"),
   /** Write the show file; `overwrite` even if it changed on disk. Fails with a SaveProblem. */

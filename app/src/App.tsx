@@ -29,6 +29,7 @@ import { Inspector } from "./Inspector";
 import { Levels } from "./Levels";
 import { Menu, MenuBar, MenuItem, MenuNote, MenuSeparator } from "./Menu";
 import { PatchDialog } from "./PatchDialog";
+import { ShowSetupDialog } from "./ShowSetupDialog";
 
 const FOLDERS_KEY = "cute-player.media-folders";
 const DEVICE_KEY = "cute-player.device";
@@ -159,6 +160,7 @@ export default function App() {
   /** The device shows without a saved patch play on (the last one chosen); null: the system default. */
   const [device, setDevice] = useState<string | null>(() => localStorage.getItem(DEVICE_KEY));
   const [patching, setPatching] = useState(false);
+  const [settingUp, setSettingUp] = useState(false);
   /** The display patch dialog's view, while it's open. */
   const [displayPatching, setDisplayPatching] = useState<DisplayPatchView | null>(null);
   /** A display patch dialog to open once the device patch dialog closes. */
@@ -184,9 +186,14 @@ export default function App() {
     setTimeout(() => setNotices((n) => n.filter((x) => x.id !== id)), 8000);
   }, []);
 
-  /** The show as an edit, undo, redo or save left it. */
+  /** The show as an edit, undo, redo or save left it (reopened, for a setup change). */
   const edited = useCallback((view: EditView) => {
-    setShow((s) => (s ? { ...s, ...view } : s));
+    const { reopened, ...rest } = view;
+    // A device renamed keeps its place in the patch saved for this show.
+    if (reopened && reopened.patch.how === "saved" && savedPatches()[reopened.path]) {
+      savePatch(reopened.path, patchOf(reopened));
+    }
+    setShow((s) => (s ? { ...s, ...(reopened ?? {}), ...rest } : s));
   }, []);
 
   /** Save the open show's file. Whether it was saved. */
@@ -891,6 +898,8 @@ export default function App() {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target;
       if (t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement) return;
+      // Not the cues' keys while Show Setup is open (Delete there isn't for a cue).
+      if (settingUp) return;
       const ctrl = e.ctrlKey || e.metaKey;
       const key = e.key.toLowerCase();
       const act = (f: () => void) => {
@@ -906,7 +915,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [canRestructure, inspected, inspectedIsGroup, deleteCue, nudgeCue, duplicateCue, groupCue, ungroupCue]);
+  }, [canRestructure, inspected, inspectedIsGroup, deleteCue, nudgeCue, duplicateCue, groupCue, ungroupCue, settingUp]);
 
   return (
     <div className="app">
@@ -995,6 +1004,14 @@ export default function App() {
               Unlock editing
             </MenuItem>
             <MenuNote>Running cues play on as they started; an edit applies from a cue's next start.</MenuNote>
+            <MenuSeparator />
+            <MenuItem
+              onSelect={() => setSettingUp(true)}
+              disabled={!show || opening !== null}
+              title="The show's title, media folder, audio outputs and devices"
+            >
+              Show setup…
+            </MenuItem>
           </Menu>
 
           <Menu name="Cue">
@@ -1185,6 +1202,16 @@ export default function App() {
             donePatching();
             void applyPatch(patch);
           }}
+        />
+      )}
+
+      {settingUp && show && (
+        <ShowSetupDialog
+          show={show}
+          locked={!unlocked}
+          running={anythingRunning}
+          onEdited={edited}
+          onClose={() => setSettingUp(false)}
         />
       )}
 

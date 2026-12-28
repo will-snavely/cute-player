@@ -918,3 +918,77 @@ tr.paused .fill {
 .patch-table .problem {
   color: var(--amber);
 }
+
+/* Show setup */
+.dialog.setup {
+  width: min(52rem, 94vw);
+}
+.setup-tabs {
+  padding: 0;
+  margin-bottom: 0.75rem;
+}
+.setup-pane {
+  display: grid;
+  grid-template-columns: 13rem 1fr;
+  gap: 1rem;
+  min-height: 16rem;
+}
+.setup-list ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  max-height: 18rem;
+  overflow: auto;
+}
+.setup-list li {
+  display: flex;
+  flex-direction: column;
+  padding: 0.35rem 0.6rem;
+  cursor: pointer;
+  border-bottom: 1px solid var(--line);
+}
+.setup-list li:last-child {
+  border-bottom: none;
+}
+.setup-list li.selected {
+  background: var(--panel-2);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.setup-list-buttons {
+  display: flex;
+  gap: 0.3rem;
+  margin-top: 0.5rem;
+}
+.setup-list-buttons button {
+  padding: 0.3rem 0.55rem;
+}
+.setup-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+.setup-form > label {
+  display: grid;
+  grid-template-columns: 7rem 1fr;
+  align-items: center;
+  gap: 0.5rem;
+}
+.setup-form input[type="text"],
+.routes select {
+  font: inherit;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 0.3rem 0.5rem;
+  width: 100%;
+}
+.routes td {
+  vertical-align: middle;
+}
+.dialog .problem {
+  color: var(--stop);
+  user-select: text;
+}

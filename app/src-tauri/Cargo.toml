@@ -22,7 +22,8 @@ cute-video = { path = "../../crates/cute-video" }
 tauri = { version = "2", features = ["protocol-asset"] }
 tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# preserve_order: a mapping the window sends (a device's routes) keeps its order in the file.
+serde_json = { version = "1", features = ["preserve_order"] }
 # Reading a cue's fields as the show file writes them.
 serde_yaml_ng.workspace = true
 # The mixer's queues (the same version cute-audio uses).

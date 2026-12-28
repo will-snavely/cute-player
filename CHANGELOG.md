@@ -16,6 +16,9 @@ a release turns that section into its version's notes (see RELEASING.md).
   targets and triggers inside a copied group point at the copies.
 - Group a cue (Ctrl+G) and ungroup a group (Ctrl+Shift+G).
 - Change a media cue's file from the inspector's Basics tab.
+- Show setup (Edit menu): edit the show's title, media folder, audio
+  outputs and audio devices with their routes. Renaming an output updates
+  the cues that send to it; an output in use can't be deleted.
 - Keep pitch works: a cue played at another rate (or fading its rate)
   keeps its pitch, as cute's `preserve_pitch` asks (on unless turned off).
 

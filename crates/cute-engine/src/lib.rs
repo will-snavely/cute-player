@@ -17,6 +17,7 @@ pub mod engine;
 pub mod runner;
 #[cfg(feature = "scripts")]
 pub mod script;
+pub mod setup;
 pub mod show;
 pub mod showfile;
 
