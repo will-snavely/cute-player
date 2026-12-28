@@ -84,5 +84,12 @@ fn each_interface_plays_what_reaches_it_on_its_own_clock() {
     );
     let first = heard_second.iter().position(|&s| s != 0.0);
     assert_eq!(first, Some(20), "{:?}", &heard_second[..30]);
-    assert!(heard_second[20..].iter().all(|&s| s == 1.0));
+    // Whole file frames exactly; those between interpolated (they ring a
+    // little just after the sound's sudden start).
+    assert!(heard_second[20..].iter().step_by(2).all(|&s| s == 1.0));
+    assert!(
+        heard_second[60..].iter().all(|&s| (s - 1.0).abs() < 1e-3),
+        "{:?}",
+        &heard_second[20..60]
+    );
 }

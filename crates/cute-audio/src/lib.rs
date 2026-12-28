@@ -7,6 +7,7 @@
 //! - [`output`]: plays the mixer on a sound device (cpal).
 //! - [`patch`]: where a show's audio devices play on this computer; several interfaces in time.
 //! - [`render`]: the same, without a device, into samples.
+//! - [`resample`]: reading a sound between its samples.
 //! - [`stretch`]: keeping a sound's pitch while its rate changes.
 
 pub mod decode;
@@ -19,6 +20,7 @@ pub mod patch_file;
 pub mod player;
 pub mod probe;
 pub mod render;
+pub mod resample;
 pub mod stretch;
 pub mod sync;
 

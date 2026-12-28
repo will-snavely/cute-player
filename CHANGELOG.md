@@ -21,6 +21,9 @@ a release turns that section into its version's notes (see RELEASING.md).
 
 ### Changed
 - The window is dark while the app starts, not white.
+- Better resampling: sounds at another sample rate than the device, or
+  played at another rate, are interpolated with a windowed sinc instead of
+  a straight line, so they keep their top end and don't alias when sped up.
 
 ## [0.1.0] - 2026-12-28
 

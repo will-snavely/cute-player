@@ -18,6 +18,7 @@
 //! only uses them.
 
 use crate::decode::Clip;
+use crate::resample::{FIRST, TAPS, kernel};
 
 /// Each grain's hop, in seconds; a grain lasts two.
 const HOP_SECONDS: f64 = 0.02;
@@ -79,12 +80,6 @@ impl Span<'_> {
         Some(f as usize)
     }
 
-    fn at(&self, f: isize, ch: usize) -> f32 {
-        let channels = self.clip.channels as usize;
-        self.frame(f)
-            .map_or(0.0, |i| self.clip.samples[i * channels + ch])
-    }
-
     /// The channels' average at file frame `f`.
     fn mono(&self, f: isize) -> f32 {
         let channels = self.clip.channels as usize;
@@ -97,13 +92,60 @@ impl Span<'_> {
         }
     }
 
-    /// Channel `ch` at file position `pos`, between frames by a straight line.
-    pub fn read(&self, pos: f64, ch: usize) -> f32 {
-        let i = pos.floor();
-        let frac = (pos - i) as f32;
-        let a = self.at(i as isize, ch);
-        let b = self.at(i as isize + 1, ch);
-        a + (b - a) * frac
+    /// Add `gain` times the sound at file position `pos` (one value per
+    /// channel) into `out`, read `step` file frames per output frame
+    /// (see [`resample`](crate::resample)).
+    pub fn read(&self, pos: f64, step: f64, gain: f32, out: &mut [f32]) {
+        let floor = pos.floor();
+        let mut weights = [0.0f32; TAPS];
+        kernel().weights(pos - floor, step, &mut weights);
+        let channels = self.clip.channels as usize;
+        let first = floor as isize - FIRST;
+        let s = (self.start.floor() as isize).max(0);
+        let e = (self.end.ceil() as isize).min(self.clip.frames() as isize);
+        if first >= s && first + TAPS as isize <= e {
+            // All inside the sound (nearly always): straight from the samples.
+            let at = first as usize * channels;
+            let samples = &self.clip.samples[at..at + TAPS * channels];
+            match channels {
+                1 => {
+                    let v: f32 = weights.iter().zip(samples).map(|(w, s)| w * s).sum();
+                    if let Some(o) = out.first_mut() {
+                        *o += gain * v;
+                    }
+                }
+                2 => {
+                    let (mut l, mut r) = (0.0f32, 0.0f32);
+                    for (w, [a, b]) in weights.iter().zip(samples.as_chunks::<2>().0) {
+                        l += w * a;
+                        r += w * b;
+                    }
+                    if let [ol, or, ..] = out {
+                        *ol += gain * l;
+                        *or += gain * r;
+                    }
+                }
+                _ => {
+                    for (w, frame) in weights.iter().zip(samples.chunks_exact(channels)) {
+                        for (o, &s) in out.iter_mut().zip(frame) {
+                            *o += gain * w * s;
+                        }
+                    }
+                }
+            }
+            return;
+        }
+        for (j, &w) in weights.iter().enumerate() {
+            if w == 0.0 {
+                continue;
+            }
+            if let Some(i) = self.frame(first + j as isize) {
+                let frame = &self.clip.samples[i * channels..(i + 1) * channels];
+                for (o, &s) in out.iter_mut().zip(frame) {
+                    *o += gain * w * s;
+                }
+            }
+        }
     }
 }
 
@@ -197,16 +239,11 @@ impl Stretch {
         for g in self.grains.iter().filter(|g| g.live) {
             let w = self.window(g.age);
             weight += w;
-            for (ch, out) in frame.iter_mut().enumerate() {
-                *out += w * span.read(g.pos, ch);
-            }
+            span.read(g.pos, natural, w, frame);
         }
         if !self.on {
             // Fading out: the direct sound takes what the last grain gives up.
-            let rest = (1.0 - weight).max(0.0);
-            for (ch, out) in frame.iter_mut().enumerate() {
-                *out += rest * span.read(pos, ch);
-            }
+            span.read(pos, natural * rate, (1.0 - weight).max(0.0), frame);
         }
         for g in self.grains.iter_mut().filter(|g| g.live) {
             g.pos += natural;
