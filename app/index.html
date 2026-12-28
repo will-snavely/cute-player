@@ -4,6 +4,14 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>cute player</title>
+    <!-- The app's background from the start (the window's is set in
+         tauri.conf.json), so starting up never flashes white. -->
+    <style>
+      html,
+      body {
+        background: #15171c;
+      }
+    </style>
   </head>
   <body>
     <div id="root"></div>

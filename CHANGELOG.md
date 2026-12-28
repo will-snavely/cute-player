@@ -17,6 +17,9 @@ a release turns that section into its version's notes (see RELEASING.md).
 - Group a cue (Ctrl+G) and ungroup a group (Ctrl+Shift+G).
 - Change a media cue's file from the inspector's Basics tab.
 
+### Changed
+- The window is dark while the app starts, not white.
+
 ## [0.1.0] - 2026-12-28
 
 The first alpha. Reads cute show files (format version 1).
