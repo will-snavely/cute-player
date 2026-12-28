@@ -276,6 +276,14 @@ One control thread owns the engine and the sound device, as the command line
 does; the window only sends it commands and draws what it reports (about 30
 times a second), so a busy window can't disturb the sound.
 
+## Download
+
+Installers for Windows, macOS and Linux are on the
+[Releases](https://github.com/will-snavely/cute-player/releases) page;
+[CHANGELOG.md](CHANGELOG.md) says what changed in each. The player is in
+alpha (0.x): expect changes. The installers aren't signed yet, so Windows
+and macOS warn the first time it runs.
+
 ## Building
 
 Needs Rust (via [rustup](https://rustup.rs)).
@@ -365,3 +373,5 @@ make the engine pass the new cases.
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+Working on it, versions and releases: see [RELEASING.md](RELEASING.md).

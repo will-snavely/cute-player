@@ -1,0 +1,46 @@
+# Changelog
+
+What changed in each release of cute-player. Versions follow
+[semantic versioning](https://semver.org): while it is 0.x the player is in
+alpha, and any release may change how things work.
+
+Add a line under **Unreleased** with each change worth telling a user about;
+a release turns that section into its version's notes (see RELEASING.md).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-28
+
+The first alpha. Reads cute show files (format version 1).
+
+### Running shows
+- A cue engine that follows cute's runtime spec and passes all of cute's
+  conformance cases: GO, standby, waits, continue modes, groups, triggers,
+  start, stop, pause and fade cues.
+- Audio: decoding, a sample-exact real-time mixer, levels, sends and
+  channel matrices, audio fades.
+- Several audio interfaces at once, the others kept in time with the main
+  one. A device patch maps the show's devices onto the interfaces at hand,
+  saved in a patch file beside the show.
+- Video and image cues in display windows, each display placed on a
+  monitor, in a window, or off. Picture fades: opacity, position, scale and
+  rotation.
+- Script cues (Luau), run in a sandbox.
+
+### The desktop app
+- Open a show and the folder holding its media; menus for the show, media,
+  audio devices and video displays.
+- Ride a running cue's main and send levels live, and Keep them in the cue.
+- Edit cues behind an Edit lock, in an inspector with tabs (Basics, Fade,
+  Time & Loops, Audio Levels, Geometry, Script): numbers, names, notes,
+  waits, continue modes, levels and sends, fades, playback and picture
+  fields.
+- Add and delete cues (while the show is stopped).
+- Undo, redo, and save back to the show file in cute's format.
+
+### Command line
+- `cute-player check`, `run`, `render` and `devices`, with the same device
+  patch as the app.
+
+[Unreleased]: https://github.com/will-snavely/cute-player/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/will-snavely/cute-player/releases/tag/v0.1.0
