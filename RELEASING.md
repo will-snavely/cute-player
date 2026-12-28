@@ -7,7 +7,9 @@
 - Each piece of work (a feature, a fix) gets its own branch from `main`,
   named for it: `inspector-tabs`, `fix-fade-curve`. Keep it to one thing.
 - When it's ready, open a pull request into `main`. CI runs the tests on
-  Linux, macOS and Windows; merge when they pass. Delete the branch after.
+  Linux and Windows; merge when they pass. Delete the branch after.
+  macOS is built only by the Release workflow (its runners are scarce):
+  run that by hand to try a change there.
 - Add a line to `CHANGELOG.md` under **Unreleased** in the same pull request,
   for anything a user would notice.
 
