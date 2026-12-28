@@ -102,12 +102,18 @@ off (cute's default is on): the sound is stretched in time from short
 overlapping slices of the file, matched so they join smoothly. At rate 1
 it plays the file directly, as it does with keep pitch off.
 
-Not yet: resampling better than linear, streaming very long files,
-choosing buffer size or sample rate. Timing between interfaces rests on
-the latency each stream reports, so it is only as good as the driver's
-figure: on Windows (WASAPI) the measured offsets hold to about 0.01 ms,
-but a driver that misreports its own latency would still be off by that
-much.
+A file at another sample rate than the device, or played at another rate,
+is read between its samples by windowed-sinc interpolation (32 frames
+around each point), flat to about 20 kHz. Played faster than the device
+can hold, the frequencies it can't play are taken out first rather than
+folding back as aliasing. A file at the device's rate, at rate 1, plays
+sample for sample.
+
+Not yet: streaming very long files, choosing buffer size or sample rate.
+Timing between interfaces rests on the latency each stream reports, so it
+is only as good as the driver's figure: on Windows (WASAPI) the measured
+offsets hold to about 0.01 ms, but a driver that misreports its own
+latency would still be off by that much.
 
 Planned: MIDI/OSC/timecode triggers, lighting (Art-Net, sACN, USB DMX).
 

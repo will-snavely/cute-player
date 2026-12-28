@@ -112,8 +112,8 @@ struct Voice {
     done: bool,
 }
 
-/// The most file channels a stretched voice mixes (more play at the rate's pitch).
-const MAX_STRETCH_CHANNELS: usize = 64;
+/// The most file channels a voice mixes (any more are left out).
+const MAX_CHANNELS: usize = 64;
 
 pub const MAX_VOICES: usize = 256;
 const MAX_PENDING: usize = 4096;
@@ -179,6 +179,8 @@ pub fn mixer(
     rate: u32,
     channels: usize,
 ) -> (Mixer, rtrb::Producer<Command>, rtrb::Consumer<Garbage>) {
+    // Make the interpolation tables now, not on the audio thread.
+    crate::resample::kernel();
     let (to_mixer, commands) = rtrb::RingBuffer::new(MAX_PENDING);
     let (garbage, from_mixer) = rtrb::RingBuffer::new(MAX_PENDING * 2);
     let mixer = Mixer {
@@ -383,69 +385,32 @@ impl Voice {
 
         let clip = &self.clip;
         let channels = clip.channels as usize;
-        if let Some(stretch) = &mut self.stretch
-            && channels <= MAX_STRETCH_CHANNELS
-        {
-            let span = Span {
-                clip,
-                start: self.start,
-                end: self.end,
-                looped: self.looped,
-            };
-            let natural = step * f64::from(clip.rate) / f64::from(out_rate.max(1));
-            let mut frame = [0.0f32; MAX_STRETCH_CHANNELS];
-            let frame = &mut frame[..channels];
-            if stretch.frame(
+        let span = Span {
+            clip,
+            start: self.start,
+            end: self.end,
+            looped: self.looped,
+        };
+        let natural = step * f64::from(clip.rate) / f64::from(out_rate.max(1));
+        let mut frame = [0.0f32; MAX_CHANNELS];
+        let frame = &mut frame[..channels.min(MAX_CHANNELS)];
+        let stretched = self.stretch.as_mut().is_some_and(|stretch| {
+            stretch.frame(
                 &span,
                 self.pos,
                 (self.rate, self.rate_target),
                 natural,
                 frame,
-            ) {
-                for (f, &s) in frame.iter().enumerate() {
-                    if s != 0.0 {
-                        for (o, out) in out.iter_mut().enumerate() {
-                            *out += self.gains[o * channels + f] * s;
-                        }
-                    }
-                }
-                self.step(step, out_rate);
-                return;
-            }
+            )
+        });
+        if !stretched {
+            span.read(self.pos, natural * self.rate, 1.0, frame);
         }
-        let frames = clip.frames();
-        let index = self.pos.floor() as usize;
-        let frac = (self.pos - self.pos.floor()) as f32;
-        let next = if (index + 1) as f64 >= self.end {
-            if self.looped {
-                self.start.floor() as usize
-            } else {
-                usize::MAX
-            }
-        } else {
-            index + 1
-        };
-        let sample = |frame: usize, ch: usize| -> f32 {
-            if frame < frames {
-                clip.samples[frame * channels + ch]
-            } else {
-                0.0
-            }
-        };
-        let outputs = out.len();
-        for f in 0..channels {
-            let a = sample(index, f);
-            let b = if next == usize::MAX {
-                0.0
-            } else {
-                sample(next, f)
-            };
-            let s = a + (b - a) * frac;
-            if s == 0.0 {
-                continue;
-            }
-            for (o, out) in out.iter_mut().enumerate().take(outputs) {
-                *out += self.gains[o * channels + f] * s;
+        for (f, &s) in frame.iter().enumerate() {
+            if s != 0.0 {
+                for (o, out) in out.iter_mut().enumerate() {
+                    *out += self.gains[o * channels + f] * s;
+                }
             }
         }
 
@@ -562,11 +527,11 @@ mod tests {
         tx.push(start(1, &clip, 2, vec![1.0])).ok().unwrap();
         let mut out = vec![0.0; 8];
         mixer.render(&mut out);
-        // Half speed: clock frame 2 is output frame 4, and the sound plays at half speed.
-        let expected = [0.0, 0.0, 0.0, 0.0, 0.0, 0.005, 0.01, 0.015];
-        for (a, e) in out.iter().zip(expected) {
-            assert!((a - e).abs() < 1e-6, "{out:?}");
-        }
+        // Half speed: clock frame 2 is output frame 4, and the sound plays at
+        // half speed (whole frames exact, those between interpolated).
+        assert_eq!(&out[..5], &[0.0; 5]);
+        assert!((out[6] - 0.01).abs() < 1e-6, "{out:?}");
+        assert!(out[5] > 0.0 && out[7] > 0.01, "{out:?}");
         assert_eq!((mixer.frame, mixer.clock()), (8, 4.0));
 
         // A jump moves the clock and the sound alike.
@@ -598,13 +563,78 @@ mod tests {
         tx.push(cmd).ok().unwrap();
         let mut out = vec![0.0; 10];
         mixer.render(&mut out);
-        // Output at 200 Hz: half steps through the file, interpolated, then wraps.
-        let expected = [
-            0.0, 0.005, 0.01, 0.015, 0.02, 0.025, 0.03, 0.015, 0.0, 0.005,
-        ];
-        for (a, e) in out.iter().zip(expected) {
-            assert!((a - e).abs() < 1e-6, "{out:?}");
+        // Output at 200 Hz: half steps through the file, then wraps (whole
+        // frames exact; those between interpolated, across the wrap too).
+        for (i, e) in [(0, 0.0), (2, 0.01), (4, 0.02), (6, 0.03), (8, 0.0)] {
+            assert!((out[i] - e).abs() < 1e-6, "{out:?}");
         }
+        assert!(out[3] > 0.01 && out[3] < 0.02, "{out:?}");
+    }
+
+    /// The largest difference between `out` and a sine of `freq` (output
+    /// samples, at `SR`) from output frame `from` on, and its level.
+    fn sine_error(out: &[f32], freq: f64, rate: f64, from: usize) -> (f64, f64) {
+        let mut worst = 0.0f64;
+        for (i, &s) in out.iter().enumerate().skip(from) {
+            let ideal = (std::f64::consts::TAU * freq * i as f64 / rate).sin();
+            worst = worst.max((f64::from(s) - ideal).abs());
+        }
+        (worst, rms(&out[from..]))
+    }
+
+    fn tone(rate: u32, freq: f64, seconds: f64) -> Arc<Clip> {
+        let frames = (seconds * f64::from(rate)) as usize;
+        Arc::new(Clip {
+            rate,
+            channels: 1,
+            samples: (0..frames)
+                .map(|i| (std::f64::consts::TAU * freq * i as f64 / f64::from(rate)).sin() as f32)
+                .collect(),
+        })
+    }
+
+    #[test]
+    fn resamples_close_to_the_true_waveform() {
+        // 44.1 kHz files on a 48 kHz device: 5 kHz within -60 dB, and 15 kHz
+        // keeps its level (a straight line between samples is off by 15%).
+        for (freq, within) in [(5000.0, 0.001), (15000.0, 0.03)] {
+            let (mut mixer, mut tx, _rx) = mixer(48000, 1);
+            let clip = tone(44100, freq, 0.1);
+            tx.push(start(1, &clip, 0, vec![1.0])).ok().unwrap();
+            let mut out = vec![0.0; 4000];
+            mixer.render(&mut out);
+            let (error, level) = sine_error(&out[..3000], freq, 48000.0, 100);
+            assert!(error < within, "{freq} Hz: off by {error}");
+            assert!((level - 0.707).abs() < 0.02, "{freq} Hz: level {level}");
+        }
+    }
+
+    #[test]
+    fn reading_faster_than_the_output_leaves_out_what_it_cant_play() {
+        // An 18 kHz tone at twice its speed would be 36 kHz: more than a 48 kHz
+        // output holds, so it would fold back down to 12 kHz. It's left out.
+        let (mut mixer, mut tx, _rx) = mixer(48000, 1);
+        let clip = tone(48000, 18000.0, 0.2);
+        let mut cmd = start(1, &clip, 0, vec![1.0]);
+        if let Command::Start { rate, .. } = &mut cmd {
+            *rate = 2.0;
+        }
+        tx.push(cmd).ok().unwrap();
+        let mut out = vec![0.0; 4000];
+        mixer.render(&mut out);
+        let level = rms(&out[200..3000]);
+        assert!(level < 0.01, "folded back at {level}");
+        // A tone it can play, at the same speed, comes through.
+        let (mut mixer, mut tx, _rx) = super::mixer(48000, 1);
+        let clip = tone(48000, 4000.0, 0.2);
+        let mut cmd = start(1, &clip, 0, vec![1.0]);
+        if let Command::Start { rate, .. } = &mut cmd {
+            *rate = 2.0;
+        }
+        tx.push(cmd).ok().unwrap();
+        mixer.render(&mut out);
+        let (error, _) = sine_error(&out[..3000], 8000.0, 48000.0, 200);
+        assert!(error < 0.01, "off by {error}");
     }
 
     const SR: u32 = 8000;
