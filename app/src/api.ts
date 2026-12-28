@@ -176,6 +176,9 @@ export interface OutputDetail {
 }
 
 /** The show after an edit, undo, redo or save. */
+/** Where a moved cue goes: just before or after a cue (at its level), or last in a group. */
+export type Spot = { before: string } | { after: string } | { into: string };
+
 export interface EditView {
   title: string;
   lists: CueListView[];
@@ -395,6 +398,18 @@ export const player = {
     invoke<EditView>("add_cue", { list, after, kind, file }),
   /** Delete a cue (a group with its cues); refused while others point at it, or while cues run. */
   deleteCue: (cue: string) => invoke<EditView>("delete_cue", { cue }),
+  /** Move a cue (a group with its cues): just before or after another, or last in a group. */
+  moveCue: (cue: string, to: Spot) => invoke<EditView>("move_cue", { cue, to }),
+  /** Move Up (or Down): past the next cue at its level, or out of its group. */
+  nudgeCue: (cue: string, up: boolean) => invoke<EditView>("nudge_cue", { cue, up }),
+  /** Put a cue in a new group (the view's `added`). */
+  groupCue: (cue: string) => invoke<EditView>("group_cue", { cue }),
+  /** Replace a group with its cues. */
+  ungroupCue: (cue: string) => invoke<EditView>("ungroup_cue", { cue }),
+  /** Copy a cue (a group with its cues) just after it (the view's `added`). */
+  duplicateCue: (cue: string) => invoke<EditView>("duplicate_cue", { cue }),
+  /** Give a media cue another file (a path as picked). */
+  changeFile: (cue: string, file: string) => invoke<EditView>("change_file", { cue, file }),
   undo: () => invoke<EditView>("undo_edit"),
   redo: () => invoke<EditView>("redo_edit"),
   /** Write the show file; `overwrite` even if it changed on disk. Fails with a SaveProblem. */

@@ -245,10 +245,18 @@ Open a show (or drop it on the window), and run it:
   pause cues act on the selected cue), numbered to fit (after 3, 4 if
   that's free, else 3.5), and **Delete** deletes the selected cue, a group
   with its cues. A cue other cues point at (their target, or a trigger)
-  isn't deleted: the message names them. Adding and deleting need the lock
-  off and nothing running; the show is reopened on its devices with the
-  new cues, standby kept (or moved on to the next cue if its own went).
-  Moving cues and changing a cue's file aren't done here yet. A running cue plays on as it
+  isn't deleted: the message names them. Drag a cue to move it (onto a
+  row's top half: before it; bottom half: after it; a group's lower part:
+  into it), or **Alt+↑ ↓** (past the next cue; the first or last cue in a
+  group goes out of it). **Ctrl+D** duplicates the selected cue, a group
+  with its cues: the copies get new ids and numbers after it, and a target
+  or trigger inside a copied group points at the copies. **Ctrl+G** puts
+  the selected cue in a new group, **Ctrl+Shift+G** replaces a group with
+  its cues. **Change…** by the file in the Basics tab gives a media cue
+  another file (its `source` and `sha256`, about the old file, go). These
+  need the lock off and nothing running; the show is reopened on its
+  devices with the new cues, standby kept (or moved on to the next cue if
+  its own went). A running cue plays on as it
   started; an edit applies from the cue's next start. Edits can be undone
   and redone (also after changing the device patch), and a dot by the show's
   title marks unsaved ones; opening another show, reloading, closing or
