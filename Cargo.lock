@@ -553,7 +553,7 @@ dependencies = [
 
 [[package]]
 name = "cute-audio"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cpal",
  "cute-engine",
@@ -566,7 +566,7 @@ dependencies = [
 
 [[package]]
 name = "cute-engine"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "mlua",
  "serde_json",
@@ -575,7 +575,7 @@ dependencies = [
 
 [[package]]
 name = "cute-player-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cute-audio",
  "cute-engine",
@@ -591,7 +591,7 @@ dependencies = [
 
 [[package]]
 name = "cute-player-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cute-audio",
  "cute-engine",
@@ -599,7 +599,7 @@ dependencies = [
 
 [[package]]
 name = "cute-video"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cute-engine",
  "serde",
