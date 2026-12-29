@@ -1,6 +1,6 @@
 [package]
 name = "cute-player-app"
-version = "0.1.0"
+version = "0.2.0"
 description = "Runs cute shows: the desktop app"
 edition.workspace = true
 license.workspace = true
