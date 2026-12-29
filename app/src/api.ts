@@ -189,10 +189,12 @@ export interface EditView {
   added?: string | null;
   /** The show as reopened, when the edit reopened it (a setup change): its interfaces, patch, warnings. */
   reopened?: ShowView | null;
+  /** Displays renamed, [old, new]: their saved places move with them. */
+  display_renames?: [string, string][];
 }
 
 /** Which of the show's setup lists. */
-export type PartName = "output" | "device";
+export type PartName = "output" | "device" | "stage" | "display";
 
 /** A change to the show's setup (cute_engine::setup). */
 export type SetupRequest =
@@ -212,6 +214,26 @@ export interface SetupDetail {
   media_dir: string | null;
   outputs: OutputSetup[];
   devices: DeviceSetup[];
+  stages: StageSetup[];
+  displays: DisplaySetup[];
+}
+
+export interface StageSetup {
+  id: string;
+  name: string;
+  width: number;
+  height: number;
+  /** The cues on it by name, and the displays that show it. */
+  users: string[];
+}
+
+export interface DisplaySetup {
+  id: string;
+  /** The monitor it was made for. */
+  name: string;
+  stage: string;
+  /** [x, y, width, height]; null: the whole stage. */
+  region: [number, number, number, number] | null;
 }
 
 export interface OutputSetup {

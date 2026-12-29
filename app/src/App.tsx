@@ -188,10 +188,23 @@ export default function App() {
 
   /** The show as an edit, undo, redo or save left it (reopened, for a setup change). */
   const edited = useCallback((view: EditView) => {
-    const { reopened, ...rest } = view;
+    const { reopened, display_renames, ...rest } = view;
     // A device renamed keeps its place in the patch saved for this show.
     if (reopened && reopened.patch.how === "saved" && savedPatches()[reopened.path]) {
       savePatch(reopened.path, patchOf(reopened));
+    }
+    // So does a display renamed, in its display patch.
+    const path = showRef.current?.path;
+    const saved = path ? savedDisplayPatches()[path] : undefined;
+    if (path && saved && display_renames?.length) {
+      const displays = { ...saved.displays };
+      for (const [from, to] of display_renames) {
+        if (from in displays) {
+          displays[to] = displays[from];
+          delete displays[from];
+        }
+      }
+      saveDisplayPatch(path, { displays });
     }
     setShow((s) => (s ? { ...s, ...(reopened ?? {}), ...rest } : s));
   }, []);

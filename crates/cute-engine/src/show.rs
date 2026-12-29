@@ -43,7 +43,7 @@ pub struct Show {
 }
 
 /// Stages (logical canvases cues are placed on) and the displays that show them.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct VideoSetup {
     pub stages: Vec<Stage>,
     pub displays: Vec<Display>,
