@@ -19,6 +19,7 @@
 
 use crate::decode::Clip;
 use crate::resample::{FIRST, TAPS, kernel};
+use crate::stream::{Layout, Ring};
 
 /// Each grain's hop, in seconds; a grain lasts two.
 const HOP_SECONDS: f64 = 0.02;
@@ -59,11 +60,72 @@ pub(crate) struct Span<'a> {
     pub start: f64,
     pub end: f64,
     pub looped: bool,
+    /// For a streamed sound: where its frames are.
+    pub stream: Option<Streaming<'a>>,
 }
 
+/// A streamed voice's frames: the first in memory, the rest in its ring.
+pub(crate) struct Streaming<'a> {
+    pub layout: Layout,
+    pub ring: Option<&'a Ring>,
+    /// Where the voice is, as the ring counts (see [`crate::stream`]), so a
+    /// frame near a loop's end or start is placed on the right lap.
+    pub place: f64,
+}
+
+/// Where a frame's samples are.
+enum Loc {
+    /// In the clip's samples, at this frame.
+    Held(usize),
+    /// In the ring, at this place.
+    Ring(u64),
+}
+
+/// The most channels read through a ring at once (more go a slower way).
+const RING_CHANNELS: usize = 8;
+
 impl Span<'_> {
-    /// The clip frame that file frame `f` is, as the voice plays (looping
-    /// round, or nothing past the end and before the start).
+    /// Where file frame `f` is, as the voice plays (looping round, or
+    /// nowhere past the end and before the start).
+    fn locate(&self, f: isize) -> Option<Loc> {
+        let Some(st) = &self.stream else {
+            return self.frame(f).map(Loc::Held);
+        };
+        let Layout { s, e, head } = st.layout;
+        if e <= s {
+            return None;
+        }
+        let period = e - s;
+        let d = f as i64 - s;
+        let (u, r) = if self.looped {
+            // The lap that puts it nearest the voice.
+            let m = ((st.place - d as f64) / period as f64).round() as i64;
+            let u = d + m * period;
+            if u < 0 {
+                return None;
+            }
+            (u, u % period)
+        } else if d < 0 || d >= period {
+            return None;
+        } else {
+            (d, d)
+        };
+        if r < head {
+            Some(Loc::Held((s - self.clip.offset() as i64 + r) as usize))
+        } else {
+            Some(Loc::Ring(u as u64))
+        }
+    }
+
+    /// Whether the frame at `pos` is missing because the disk hasn't caught up.
+    pub fn lacks(&self, pos: f64) -> bool {
+        match (self.locate(pos.floor() as isize), &self.stream) {
+            (Some(Loc::Ring(u)), Some(Streaming { ring: Some(r), .. })) => r.lacks(u),
+            _ => false,
+        }
+    }
+
+    /// The clip frame that file frame `f` is, for a sound held whole.
     fn frame(&self, f: isize) -> Option<usize> {
         let s = self.start.floor() as isize;
         let e = (self.end.ceil() as isize).min(self.clip.frames() as isize);
@@ -83,13 +145,18 @@ impl Span<'_> {
     /// The channels' average at file frame `f`.
     fn mono(&self, f: isize) -> f32 {
         let channels = self.clip.channels as usize;
-        match self.frame(f) {
-            Some(i) => {
+        match self.locate(f) {
+            Some(Loc::Held(i)) => {
                 let frame = &self.clip.samples[i * channels..(i + 1) * channels];
                 frame.iter().sum::<f32>() / channels as f32
             }
+            Some(Loc::Ring(u)) => self.ring().map_or(0.0, |r| r.mono(u)),
             None => 0.0,
         }
+    }
+
+    fn ring(&self) -> Option<&Ring> {
+        self.stream.as_ref().and_then(|s| s.ring)
     }
 
     /// Add `gain` times the sound at file position `pos` (one value per
@@ -101,46 +168,81 @@ impl Span<'_> {
         kernel().weights(pos - floor, step, &mut weights);
         let channels = self.clip.channels as usize;
         let first = floor as isize - FIRST;
-        let s = (self.start.floor() as isize).max(0);
-        let e = (self.end.ceil() as isize).min(self.clip.frames() as isize);
-        if first >= s && first + TAPS as isize <= e {
-            // All inside the sound (nearly always): straight from the samples.
-            let at = first as usize * channels;
-            let samples = &self.clip.samples[at..at + TAPS * channels];
-            match channels {
-                1 => {
-                    let v: f32 = weights.iter().zip(samples).map(|(w, s)| w * s).sum();
-                    if let Some(o) = out.first_mut() {
-                        *o += gain * v;
+        if self.stream.is_none() {
+            let s = (self.start.floor() as isize).max(0);
+            let e = (self.end.ceil() as isize).min(self.clip.frames() as isize);
+            if first >= s && first + TAPS as isize <= e {
+                // All inside the sound (nearly always): straight from the samples.
+                let at = first as usize * channels;
+                let samples = &self.clip.samples[at..at + TAPS * channels];
+                accumulate(&weights, samples, channels, gain, out);
+                return;
+            }
+        } else if channels <= RING_CHANNELS {
+            // Gathered from memory and the ring, then the same sums.
+            let mut samples = [0.0f32; TAPS * RING_CHANNELS];
+            let samples = &mut samples[..TAPS * channels];
+            for (j, frame) in samples.chunks_exact_mut(channels).enumerate() {
+                match self.locate(first + j as isize) {
+                    Some(Loc::Held(i)) => {
+                        frame.copy_from_slice(&self.clip.samples[i * channels..(i + 1) * channels]);
                     }
-                }
-                2 => {
-                    let (mut l, mut r) = (0.0f32, 0.0f32);
-                    for (w, [a, b]) in weights.iter().zip(samples.as_chunks::<2>().0) {
-                        l += w * a;
-                        r += w * b;
-                    }
-                    if let [ol, or, ..] = out {
-                        *ol += gain * l;
-                        *or += gain * r;
-                    }
-                }
-                _ => {
-                    for (w, frame) in weights.iter().zip(samples.chunks_exact(channels)) {
-                        for (o, &s) in out.iter_mut().zip(frame) {
-                            *o += gain * w * s;
+                    Some(Loc::Ring(u)) => {
+                        if let Some(ring) = self.ring() {
+                            ring.copy(u, frame);
                         }
                     }
+                    None => {}
                 }
             }
+            accumulate(&weights, samples, channels, gain, out);
             return;
         }
         for (j, &w) in weights.iter().enumerate() {
             if w == 0.0 {
                 continue;
             }
-            if let Some(i) = self.frame(first + j as isize) {
-                let frame = &self.clip.samples[i * channels..(i + 1) * channels];
+            match self.locate(first + j as isize) {
+                Some(Loc::Held(i)) => {
+                    let frame = &self.clip.samples[i * channels..(i + 1) * channels];
+                    for (o, &s) in out.iter_mut().zip(frame) {
+                        *o += gain * w * s;
+                    }
+                }
+                Some(Loc::Ring(u)) => {
+                    if let Some(ring) = self.ring() {
+                        ring.add(u, gain * w, out);
+                    }
+                }
+                None => {}
+            }
+        }
+    }
+}
+
+/// Add `gain` times the weighted sum of `samples` (`TAPS` frames of
+/// `channels`) into `out`.
+fn accumulate(weights: &[f32; TAPS], samples: &[f32], channels: usize, gain: f32, out: &mut [f32]) {
+    match channels {
+        1 => {
+            let v: f32 = weights.iter().zip(samples).map(|(w, s)| w * s).sum();
+            if let Some(o) = out.first_mut() {
+                *o += gain * v;
+            }
+        }
+        2 => {
+            let (mut l, mut r) = (0.0f32, 0.0f32);
+            for (w, [a, b]) in weights.iter().zip(samples.as_chunks::<2>().0) {
+                l += w * a;
+                r += w * b;
+            }
+            if let [ol, or, ..] = out {
+                *ol += gain * l;
+                *or += gain * r;
+            }
+        }
+        _ => {
+            for (w, frame) in weights.iter().zip(samples.chunks_exact(channels)) {
                 for (o, &s) in out.iter_mut().zip(frame) {
                     *o += gain * w * s;
                 }

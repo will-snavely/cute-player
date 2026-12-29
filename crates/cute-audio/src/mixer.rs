@@ -12,8 +12,9 @@
 //! it), or jump.
 
 use crate::decode::Clip;
-use crate::stretch::Span;
+use crate::stream::{BEHIND, Layout, Ring};
 pub use crate::stretch::Stretch;
+use crate::stretch::{Span, Streaming};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -39,6 +40,8 @@ pub enum Command {
         /// Keep the pitch when the rate isn't 1 (`preserve_pitch`): the
         /// stretch's state, made for this clip and the mixer's rate.
         stretch: Option<Box<Stretch>>,
+        /// A streamed sound's ring (see [`crate::stream`]).
+        ring: Option<Arc<Ring>>,
     },
     /// Glide to these gains, arriving at frame `at`.
     Gains {
@@ -89,6 +92,7 @@ pub enum Garbage {
     Clip(Arc<Clip>),
     Gains(Gains),
     Stretch(Box<Stretch>),
+    Ring(Arc<Ring>),
     Command(Command),
 }
 
@@ -108,6 +112,11 @@ struct Voice {
     rate_target: f64,
     rate_until: f64,
     stretch: Option<Box<Stretch>>,
+    /// A streamed sound's layout and ring.
+    layout: Option<Layout>,
+    ring: Option<Arc<Ring>>,
+    /// Loops played (to place a streamed sound's frames).
+    lap: u64,
     paused: bool,
     done: bool,
 }
@@ -262,6 +271,9 @@ impl Mixer {
                 if let Some(stretch) = voice.stretch {
                     self.discard(Garbage::Stretch(stretch));
                 }
+                if let Some(ring) = voice.ring {
+                    self.discard(Garbage::Ring(ring));
+                }
             } else {
                 i += 1;
             }
@@ -294,6 +306,7 @@ impl Mixer {
                 gains,
                 target,
                 stretch,
+                ring,
                 ..
             } => {
                 if self.voices.len() == self.voices.capacity() {
@@ -303,9 +316,13 @@ impl Mixer {
                     if let Some(stretch) = stretch {
                         self.discard(Garbage::Stretch(stretch));
                     }
+                    if let Some(ring) = ring {
+                        self.discard(Garbage::Ring(ring));
+                    }
                     return;
                 }
                 let end = end.min(clip.frames() as f64);
+                let layout = clip.stream.as_ref().map(|_| Layout::of(&clip, start, end));
                 self.voices.push(Voice {
                     id,
                     clip,
@@ -321,6 +338,9 @@ impl Mixer {
                     rate_target: rate,
                     rate_until: now,
                     stretch,
+                    layout,
+                    ring,
+                    lap: 0,
                     paused: false,
                     done: start >= end,
                 });
@@ -383,6 +403,7 @@ impl Voice {
             self.rate = self.rate_target;
         }
 
+        let place = self.place();
         let clip = &self.clip;
         let channels = clip.channels as usize;
         let span = Span {
@@ -390,6 +411,11 @@ impl Voice {
             start: self.start,
             end: self.end,
             looped: self.looped,
+            stream: self.layout.map(|layout| Streaming {
+                layout,
+                ring: self.ring.as_deref(),
+                place,
+            }),
         };
         let natural = step * f64::from(clip.rate) / f64::from(out_rate.max(1));
         let mut frame = [0.0f32; MAX_CHANNELS];
@@ -405,6 +431,11 @@ impl Voice {
         });
         if !stretched {
             span.read(self.pos, natural * self.rate, 1.0, frame);
+        }
+        if let Some(ring) = &self.ring
+            && span.lacks(self.pos)
+        {
+            ring.miss();
         }
         for (f, &s) in frame.iter().enumerate() {
             if s != 0.0 {
@@ -425,11 +456,23 @@ impl Voice {
         }
         if self.pos >= self.end {
             if self.looped && self.end > self.start {
-                self.pos = self.start + (self.pos - self.end) % (self.end - self.start);
+                let (over, length) = (self.pos - self.end, self.end - self.start);
+                self.lap += 1 + (over / length) as u64;
+                self.pos = self.start + over % length;
             } else {
                 self.done = true;
             }
         }
+        if let Some(ring) = &self.ring {
+            let behind = BEHIND * f64::from(self.clip.rate);
+            ring.release((self.place() - behind).max(0.0) as u64);
+        }
+    }
+
+    /// Where a streamed voice is, as its ring counts.
+    fn place(&self) -> f64 {
+        let Some(l) = self.layout else { return 0.0 };
+        self.lap as f64 * l.period() as f64 + (self.pos - l.s as f64)
     }
 }
 
@@ -438,11 +481,11 @@ mod tests {
     use super::*;
 
     fn ramp_clip(frames: usize) -> Arc<Clip> {
-        Arc::new(Clip {
-            rate: 100,
-            channels: 1,
-            samples: (0..frames).map(|i| i as f32 / 100.0).collect(),
-        })
+        Arc::new(Clip::new(
+            100,
+            1,
+            (0..frames).map(|i| i as f32 / 100.0).collect(),
+        ))
     }
 
     fn start(id: VoiceId, clip: &Arc<Clip>, at: u64, gains: Vec<f32>) -> Command {
@@ -457,6 +500,7 @@ mod tests {
             gains: gains.clone().into_boxed_slice(),
             target: gains.into_boxed_slice(),
             stretch: None,
+            ring: None,
         }
     }
 
@@ -477,11 +521,7 @@ mod tests {
     #[test]
     fn stops_and_pauses_on_the_frame() {
         let (mut mixer, mut tx, _rx) = mixer(100, 1);
-        let clip = Arc::new(Clip {
-            rate: 100,
-            channels: 1,
-            samples: vec![1.0; 100],
-        });
+        let clip = Arc::new(Clip::new(100, 1, vec![1.0; 100]));
         tx.push(start(1, &clip, 0, vec![1.0])).ok().unwrap();
         tx.push(Command::Pause { id: 1, at: 2 }).ok().unwrap();
         tx.push(Command::Resume { id: 1, at: 4 }).ok().unwrap();
@@ -495,11 +535,7 @@ mod tests {
     #[test]
     fn gains_glide_to_arrive_on_time() {
         let (mut mixer, mut tx, _rx) = mixer(100, 1);
-        let clip = Arc::new(Clip {
-            rate: 100,
-            channels: 1,
-            samples: vec![1.0; 100],
-        });
+        let clip = Arc::new(Clip::new(100, 1, vec![1.0; 100]));
         tx.push(start(1, &clip, 0, vec![1.0])).ok().unwrap();
         let mut out = vec![0.0; 2];
         mixer.render(&mut out);
@@ -584,13 +620,13 @@ mod tests {
 
     fn tone(rate: u32, freq: f64, seconds: f64) -> Arc<Clip> {
         let frames = (seconds * f64::from(rate)) as usize;
-        Arc::new(Clip {
+        Arc::new(Clip::new(
             rate,
-            channels: 1,
-            samples: (0..frames)
+            1,
+            (0..frames)
                 .map(|i| (std::f64::consts::TAU * freq * i as f64 / f64::from(rate)).sin() as f32)
                 .collect(),
-        })
+        ))
     }
 
     #[test]
@@ -642,13 +678,13 @@ mod tests {
     /// `seconds` of a 440 Hz sine at `SR`.
     fn sine(seconds: f64) -> Arc<Clip> {
         let frames = (seconds * f64::from(SR)) as usize;
-        Arc::new(Clip {
-            rate: SR,
-            channels: 1,
-            samples: (0..frames)
+        Arc::new(Clip::new(
+            SR,
+            1,
+            (0..frames)
                 .map(|i| (std::f64::consts::TAU * 440.0 * i as f64 / f64::from(SR)).sin() as f32)
                 .collect(),
-        })
+        ))
     }
 
     fn sine_start(clip: &Arc<Clip>, rate: f64, keep_pitch: bool) -> Command {

@@ -36,6 +36,25 @@ const DEVICE_KEY = "cute-player.device";
 const RECENT_KEY = "cute-player.recent";
 const PATCHES_KEY = "cute-player.patches";
 const DISPLAY_PATCHES_KEY = "cute-player.display-patches";
+const STREAM_KEY = "cute-player.stream-over";
+
+/** Sounds longer than this many seconds stream from disk; null: none do. */
+const STREAM_CHOICES: [number | null, string][] = [
+  [10, "10 seconds"],
+  [30, "30 seconds"],
+  [60, "1 minute"],
+  [300, "5 minutes"],
+  [null, "Never: all in memory"],
+];
+
+/** The streaming limit saved on this computer (30 s if none). */
+function savedStreamOver(): number | null {
+  const saved = localStorage.getItem(STREAM_KEY);
+  if (saved === null) return 30;
+  if (saved === "never") return null;
+  const n = Number(saved);
+  return Number.isFinite(n) && n >= 0 ? n : 30;
+}
 
 /** Show file -> the display patch saved for it on this computer. */
 function savedDisplayPatches(): Record<string, DisplayPatch> {
@@ -167,6 +186,9 @@ export default function App() {
   const pendingDisplays = useRef<DisplayPatchView | null>(null);
   const deviceRef = useRef(device);
   deviceRef.current = device;
+  const [streamOver, setStreamOver] = useState<number | null>(savedStreamOver);
+  const streamOverRef = useRef(streamOver);
+  streamOverRef.current = streamOver;
   const [switching, setSwitching] = useState(false);
   /** The patch file beside the show that its device patch came from, if it did. */
   const [patchFile, setPatchFile] = useState<string | null>(null);
@@ -353,13 +375,13 @@ export default function App() {
           }
         }
         try {
-          view = await player.open(path, media, patch, deviceRef.current, displayPatch);
+          view = await player.open(path, media, patch, deviceRef.current, displayPatch, streamOverRef.current);
         } catch (e) {
           // A remembered folder that has gone away: try beside the show instead.
           const err = e as OpenError;
           if (folder !== undefined || media === null || err?.kind !== "failed") throw e;
           rememberMediaFolder(path, null);
-          view = await player.open(path, null, patch, deviceRef.current, displayPatch);
+          view = await player.open(path, null, patch, deviceRef.current, displayPatch, streamOverRef.current);
         }
         rememberMediaFolder(path, view.media_folder);
         setRecent(rememberRecent(path));
@@ -1129,6 +1151,27 @@ export default function App() {
               );
             })()}
             {anythingRunning && <MenuNote>Stop the show to change device.</MenuNote>}
+            <MenuSeparator />
+            <MenuNote heading>Stream sounds longer than</MenuNote>
+            {STREAM_CHOICES.map(([seconds, label]) => (
+              <MenuItem
+                key={label}
+                checked={streamOver === seconds}
+                onSelect={() => {
+                  setStreamOver(seconds);
+                  localStorage.setItem(STREAM_KEY, seconds === null ? "never" : String(seconds));
+                  if (show) notify("The new streaming limit applies when a show is next opened.");
+                }}
+                title="Longer sounds play from disk as they go, keeping only their first seconds in memory"
+              >
+                {label}
+              </MenuItem>
+            ))}
+            {streamOver !== null && !STREAM_CHOICES.some(([s]) => s === streamOver) && (
+              <MenuItem checked disabled onSelect={() => {}}>
+                {streamOver} seconds
+              </MenuItem>
+            )}
             {show && (
               <>
                 <MenuSeparator />

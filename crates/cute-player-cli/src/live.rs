@@ -4,7 +4,9 @@ use crate::patching;
 use cute_audio::output::{self, Output};
 use cute_audio::patch::{self, Follower};
 use cute_audio::render::{Action, Interface, render_patched};
-use cute_audio::{LoadedMedia, MediaFiles, engine_for, load_media, show_time, write_wav};
+use cute_audio::{
+    LoadedMedia, Loading, MediaFiles, engine_for, load_more_media, show_time, write_wav,
+};
 use cute_engine::Runner;
 use cute_engine::show::Show;
 use cute_engine::{Event, EventKind};
@@ -35,6 +37,19 @@ pub fn options(args: &[&str]) -> Result<HashMap<String, Vec<String>>, String> {
     Ok(found)
 }
 
+/// `--stream-over`: seconds, or `never` (default [`cute_audio::decode::STREAM_OVER`]).
+fn stream_over(opts: &HashMap<String, Vec<String>>) -> Result<f64, String> {
+    match opts.get("stream-over").and_then(|v| v.last()) {
+        None => Ok(cute_audio::decode::STREAM_OVER),
+        Some(v) if v == "never" => Ok(f64::INFINITY),
+        Some(v) => v
+            .parse::<f64>()
+            .ok()
+            .filter(|s| *s >= 0.0)
+            .ok_or_else(|| format!("--stream-over: {v:?} isn't a number of seconds or never")),
+    }
+}
+
 fn number(opts: &HashMap<String, Vec<String>>, name: &str) -> Result<Option<f64>, String> {
     opts.get(name)
         .and_then(|v| v.last())
@@ -62,12 +77,14 @@ pub fn media_files(show: &Show, path: &Path, args: &[&str]) -> Result<MediaFiles
     Ok(MediaFiles::new(show, path).with_folder(folder))
 }
 
-/// Load a show and decode its sounds, saying how long it took.
-fn load(path: &Path, args: &[&str]) -> Result<(Show, LoadedMedia), String> {
+/// Load a show and decode its sounds (or, with `Loading::Stream`, start on
+/// the long ones), saying how long it took.
+fn load(path: &Path, args: &[&str], loading: Loading) -> Result<(Show, LoadedMedia), String> {
     let show = cute_engine::load_file(path).map_err(|e| e.to_string())?;
     let started = Instant::now();
     let files = media_files(&show, path, args)?;
-    let media = load_media(&show, &files).map_err(|errors| errors.join("\n       "))?;
+    let media = load_more_media(&show, &files, &LoadedMedia::default(), loading)
+        .map_err(|errors| errors.join("\n       "))?;
     if !media.clips.is_empty() {
         let seconds: f64 = media.clips.values().map(|c| c.length()).sum();
         println!(
@@ -151,7 +168,7 @@ fn named_after(out: &Path, name: &str) -> PathBuf {
 pub fn render(path: &Path, out: &Path, args: &[&str]) -> ExitCode {
     let result = (|| -> Result<(), String> {
         let opts = options(args)?;
-        let (show, media) = load(path, args)?;
+        let (show, media) = load(path, args, Loading::Whole)?;
         let mut script = Vec::new();
         for step in opts.get("do").into_iter().flatten() {
             let words: Vec<&str> = step.split_whitespace().collect();
@@ -315,7 +332,7 @@ fn print_status(show: &Show, runner: &Runner, out: &Output, followers: &[Followe
 pub fn run(path: &Path, args: &[&str]) -> ExitCode {
     let result = (|| -> Result<(), String> {
         let opts = options(args)?;
-        let (show, media) = load(path, args)?;
+        let (show, media) = load(path, args, Loading::Stream(stream_over(&opts)?))?;
         let first_list = show
             .cue_lists
             .first()

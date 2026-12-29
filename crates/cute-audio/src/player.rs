@@ -6,10 +6,11 @@
 //!
 //! Also here: routing, decoding a show's sounds, and an engine that knows their lengths.
 
-use crate::decode::{Clip, decode_sound};
+use crate::decode::{Clip, load_sound};
 use crate::media::MediaFiles;
 use crate::mixer::{Command, Gains, Garbage, Stretch, VoiceId};
 use crate::probe::container_length;
+use crate::stream::{self, Job, Layout, Ring};
 use cute_engine::show::{Cue, CueKind, Show};
 use cute_engine::{CueOutput, Cx, Engine, EngineError, Event, EventKind, MediaInfo, Values};
 use std::collections::HashMap;
@@ -276,9 +277,42 @@ impl LoadedMedia {
     }
 }
 
+/// How a show's sounds are loaded.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum Loading {
+    /// Every sound decoded whole into memory: for rendering, which runs
+    /// faster than the disk can be relied on.
+    #[default]
+    Whole,
+    /// Sounds over this many seconds stream from disk as they play: for
+    /// playing live (by default [`STREAM_OVER`](crate::decode::STREAM_OVER)).
+    Stream(f64),
+}
+
 /// Decode every sound the show plays, and measure its videos. Errors name the cue and file.
 pub fn load_media(show: &Show, files: &MediaFiles) -> Result<LoadedMedia, Vec<String>> {
-    load_more_media(show, files, &LoadedMedia::default())
+    load_more_media(show, files, &LoadedMedia::default(), Loading::Whole)
+}
+
+/// As [`load_media`], for playing live: long sounds stream.
+pub fn load_media_live(show: &Show, files: &MediaFiles) -> Result<LoadedMedia, Vec<String>> {
+    load_more_media(
+        show,
+        files,
+        &LoadedMedia::default(),
+        Loading::Stream(crate::decode::STREAM_OVER),
+    )
+}
+
+/// Whether a cue's loaded sound suits it: a streamed one holds its first
+/// seconds from where the cue starts.
+fn suits(clip: &Clip, cue: &Cue) -> bool {
+    let Some(stream) = &clip.stream else {
+        return true;
+    };
+    let start = cue.playback().map_or(0.0, |p| p.start);
+    let frame = (start * f64::from(clip.rate)).floor().max(0.0) as usize;
+    frame.min(stream.frames) == stream.offset
 }
 
 /// As `load_media`, keeping what `known` has loaded already (by cue id): only
@@ -287,14 +321,24 @@ pub fn load_more_media(
     show: &Show,
     files: &MediaFiles,
     known: &LoadedMedia,
+    loading: Loading,
 ) -> Result<LoadedMedia, Vec<String>> {
+    // Whole sounds by file; streamed ones by file and where their cue starts.
     let mut decoded: HashMap<PathBuf, Option<Arc<Clip>>> = HashMap::new();
+    let mut heads: HashMap<(PathBuf, u64), Arc<Clip>> = HashMap::new();
+    let stream = match loading {
+        Loading::Whole => None,
+        Loading::Stream(over) => Some(over),
+    };
     let mut media = known.clone();
     let mut errors = Vec::new();
     for cue in show.walk() {
         let Some(m) = cue.media() else { continue };
         let loaded = if cue.playback().is_some() {
-            known.clips.contains_key(&cue.id) || known.lengths.contains_key(&cue.id)
+            match known.clips.get(&cue.id) {
+                Some(clip) => suits(clip, cue),
+                None => known.lengths.contains_key(&cue.id),
+            }
         } else {
             known.pictures.contains_key(&cue.id)
         };
@@ -316,11 +360,23 @@ pub fn load_more_media(
         if cue.playback().is_none() {
             continue; // an image: nothing to decode
         }
+        let start = cue.playback().map_or(0.0, |p| p.start);
+        let head = heads.get(&(file.clone(), start.to_bits())).cloned();
         let clip = match decoded.get(&file) {
             Some(clip) => clip.clone(),
+            None if head.is_some() => head,
             None => {
-                let clip = match decode_sound(&file) {
-                    Ok(clip) => clip.map(Arc::new),
+                let clip = match load_sound(&file, start, stream) {
+                    Ok(Some(clip)) if clip.stream.is_some() => {
+                        let clip = Arc::new(clip);
+                        heads.insert((file.clone(), start.to_bits()), clip.clone());
+                        Some(clip)
+                    }
+                    Ok(clip) => {
+                        let clip = clip.map(Arc::new);
+                        decoded.insert(file.clone(), clip.clone());
+                        clip
+                    }
                     Err(e) if is_video => {
                         media
                             .warnings
@@ -332,7 +388,9 @@ pub fn load_more_media(
                         continue;
                     }
                 };
-                decoded.insert(file.clone(), clip.clone());
+                if clip.is_none() {
+                    decoded.insert(file.clone(), None);
+                }
                 clip
             }
         };
@@ -395,6 +453,35 @@ struct Voice {
     channels: usize,
     /// The lanes it plays in.
     lanes: Vec<usize>,
+    /// A streamed sound's rings (one a lane), to tell of trouble.
+    rings: Vec<Arc<Ring>>,
+    label: String,
+    told_error: bool,
+}
+
+impl Voice {
+    /// Tell of a stream that failed (once).
+    fn tell_error(&mut self, cx: &mut Cx) {
+        if self.told_error {
+            return;
+        }
+        if let Some(e) = self.rings.iter().find_map(|r| r.error()) {
+            cx.note(format!("{}: stopped streaming: {e}", self.label));
+            self.told_error = true;
+        }
+    }
+
+    /// Tell how much played as silence for want of the disk (when it's over).
+    fn tell_missed(&self, cx: &mut Cx, rate: u32) {
+        let missed = self.rings.iter().map(|r| r.missed()).max().unwrap_or(0);
+        if missed > 0 {
+            cx.note(format!(
+                "{}: the disk didn't keep up, so {:.0} ms of it played as silence",
+                self.label,
+                missed as f64 * 1000.0 / f64::from(rate.max(1))
+            ));
+        }
+    }
 }
 
 /// One mixer (one interface) and how the show's outputs reach it.
@@ -546,15 +633,40 @@ impl CueOutput for AudioOutput {
                 if lanes.is_empty() {
                     lanes.push(0);
                 }
+                let start = playback.start * file_rate;
+                // The engine ends play counts and devamps: the voice just loops until told.
+                let looped = playback.looped || playback.play_count > 1;
+                // A streamed sound: a ring a lane, the feeder filling each.
+                let layout = Layout::of(&clip, start, end);
+                let rings: Vec<Arc<Ring>> = match &clip.stream {
+                    Some(source) if layout.streams() => lanes
+                        .iter()
+                        .map(|_| {
+                            let ring = Arc::new(Ring::new(channels, clip.rate));
+                            stream::feed(Job {
+                                ring: ring.clone(),
+                                path: source.path.clone(),
+                                layout,
+                                looped,
+                            });
+                            ring
+                        })
+                        .collect(),
+                    _ => Vec::new(),
+                };
                 let voice = Voice {
                     id,
                     channels,
                     lanes: lanes.clone(),
+                    rings: rings.clone(),
+                    label: cue.label(),
+                    told_error: false,
                 };
                 if let Some(old) = self.voices.insert(cue_id, voice) {
                     self.send_all(&old.lanes, t, |at| Command::Stop { id: old.id, at });
+                    old.tell_missed(cx, self.lanes[0].rate);
                 }
-                for l in lanes {
+                for (i, l) in lanes.into_iter().enumerate() {
                     let lane = &mut self.lanes[l];
                     let gains = lane.routing.gains(&values, channels);
                     let at = lane.frame_of(t);
@@ -562,10 +674,10 @@ impl CueOutput for AudioOutput {
                         id,
                         clip: clip.clone(),
                         at,
-                        start: playback.start * file_rate,
+                        start,
                         end,
-                        // The engine ends play counts and devamps: the voice just loops until told.
-                        looped: playback.looped || playback.play_count > 1,
+                        looped,
+                        ring: rings.get(i).cloned(),
                         rate: values.rate,
                         target: gains.clone(),
                         gains,
@@ -578,6 +690,7 @@ impl CueOutput for AudioOutput {
             EventKind::End | EventKind::Stopped => {
                 if let Some(voice) = self.voices.remove(&cue_id) {
                     self.send_all(&voice.lanes, t, |at| Command::Stop { id: voice.id, at });
+                    voice.tell_missed(cx, self.lanes[0].rate);
                 }
             }
             EventKind::Paused => {
@@ -599,7 +712,8 @@ impl CueOutput for AudioOutput {
     /// Refresh every sound's gains and rate for `cx.engine.now`.
     fn sync(&mut self, cx: &mut Cx) {
         let t = cx.engine.now;
-        for (cue, voice) in &self.voices {
+        for (cue, voice) in &mut self.voices {
+            voice.tell_error(cx);
             let Some(values) = cx.engine.values(cue) else {
                 continue;
             };

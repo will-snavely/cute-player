@@ -71,8 +71,17 @@ out; such a build refuses shows with script cues.
 
 ### How sound is played
 
-- Every sound is decoded into memory when the show loads, so a GO never
-  waits on the disk.
+- A sound up to 30 seconds long is decoded into memory when the show
+  loads, so a GO never waits on the disk. A longer one streams: loading
+  only opens it, reads how long it is and decodes its first 4 seconds
+  (from where its cue starts), which play at once while a background
+  thread decodes the rest from disk, about 4 seconds ahead. If the disk
+  can't keep up, what's missing plays as silence and the log says how
+  much. A damaged spot late in a streamed file is found only when it
+  plays. Rendering (`cute-player render`) decodes everything whole. The
+  30-second limit is a setting of each computer: the app's Audio menu
+  (Stream sounds longer than…, from the next show opened) or `run
+  --stream-over SECONDS` (or `never`).
 - The engine runs on the sound device's clock, a little ahead of what is
   heard (`--lookahead`, 50 ms by default), so each sound starts on its exact
   sample. A GO is heard that long after it's pressed.
@@ -109,7 +118,7 @@ can hold, the frequencies it can't play are taken out first rather than
 folding back as aliasing. A file at the device's rate, at rate 1, plays
 sample for sample.
 
-Not yet: streaming very long files, choosing buffer size or sample rate.
+Not yet: choosing buffer size or sample rate.
 Timing between interfaces rests on the latency each stream reports, so it
 is only as good as the driver's figure: on Windows (WASAPI) the measured
 offsets hold to about 0.01 ms, but a driver that misreports its own
