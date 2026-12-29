@@ -7,6 +7,8 @@
 //! cues without an id in the file (given one when loaded) can be edited too.
 //! Most edits change fields; `Insert` and `Delete` change which cues there are.
 
+use crate::setup;
+pub use crate::setup::Part;
 use crate::show::{Cue, CueKind, Matrix, Show, Trigger};
 use serde_yaml_ng::{Mapping, Value};
 use std::fmt;
@@ -67,6 +69,23 @@ pub enum Edit {
     /// Set a media cue's file. Its `source` and `sha256`, which were about
     /// the file it had, go.
     File { cue: String, file: String },
+    /// Set the show's title or media folder (`title`, `media_dir`); None
+    /// removes it. (These and the setup edits below: see [`crate::setup`].)
+    Setting { name: String, value: Option<Value> },
+    /// Add an audio output or device (its whole mapping, id included), last.
+    AddPart { part: Part, item: Value },
+    /// Set a field of an output or device (`["name"]`, `["routes"]`); None
+    /// removes it. `["id"]` renames it, and what uses it follows.
+    PartField {
+        part: Part,
+        id: String,
+        path: Vec<String>,
+        value: Option<Value>,
+    },
+    /// Delete an output or device; an output cues send to is refused.
+    DeletePart { part: Part, id: String },
+    /// Move an output or device one place up or down.
+    MovePart { part: Part, id: String, up: bool },
 }
 
 /// Where a moved cue goes: just before or after another cue, at that
@@ -88,6 +107,18 @@ impl Edit {
                 | Edit::Move { .. }
                 | Edit::Group { .. }
                 | Edit::Ungroup { .. }
+        )
+    }
+
+    /// Whether it changes the show's setup rather than a cue.
+    pub fn is_setup(&self) -> bool {
+        matches!(
+            self,
+            Edit::Setting { .. }
+                | Edit::AddPart { .. }
+                | Edit::PartField { .. }
+                | Edit::DeletePart { .. }
+                | Edit::MovePart { .. }
         )
     }
 }
@@ -246,6 +277,17 @@ impl Document {
             return Ok(None);
         }
         let show = Show::from_value(&value).map_err(|e| EditError(e.to_string()))?;
+        if edit.is_setup() {
+            // Refuse what it would break (not what was already so).
+            let before = setup::problems(&self.show);
+            let new: Vec<String> = setup::problems(&show)
+                .into_iter()
+                .filter(|p| !before.contains(p))
+                .collect();
+            if !new.is_empty() {
+                return Err(EditError(new.join("; ")));
+            }
+        }
         Ok(Some(Tried { value, show }))
     }
 
@@ -511,6 +553,16 @@ pub fn apply(doc: &mut Value, show: &Show, edit: &Edit) -> Result<()> {
                 }
             }
         }
+        Edit::Setting { name, value } => setup::setting(doc, name, value.as_ref()),
+        Edit::AddPart { part, item } => setup::add(doc, show, *part, item),
+        Edit::PartField {
+            part,
+            id,
+            path,
+            value,
+        } => setup::field(doc, show, *part, id, path, value.as_ref()),
+        Edit::DeletePart { part, id } => setup::delete(doc, show, *part, id),
+        Edit::MovePart { part, id, up } => setup::move_part(doc, *part, id, *up),
     }
 }
 
@@ -979,7 +1031,7 @@ fn cue_mapping<'a>(doc: &'a mut Value, show: &Show, id: &str) -> Result<&'a mut 
 }
 
 /// The key in `map` written as `name` (a string, or a number like 1 for "1").
-fn key_of(map: &Mapping, name: &str) -> Option<Value> {
+pub(crate) fn key_of(map: &Mapping, name: &str) -> Option<Value> {
     map.keys()
         .find(|k| match k {
             Value::String(s) => s == name,
@@ -990,7 +1042,7 @@ fn key_of(map: &Mapping, name: &str) -> Option<Value> {
         .cloned()
 }
 
-fn set_in(map: &mut Mapping, path: &[String], value: Value, cue: &str) -> Result<()> {
+pub(crate) fn set_in(map: &mut Mapping, path: &[String], value: Value, cue: &str) -> Result<()> {
     let (name, rest) = path.split_first().expect("a path");
     let key = key_of(map, name).unwrap_or_else(|| Value::String(name.clone()));
     if rest.is_empty() {
@@ -1011,7 +1063,7 @@ fn set_in(map: &mut Mapping, path: &[String], value: Value, cue: &str) -> Result
 }
 
 /// Remove the field at `path`; then any mapping on the way it left empty.
-fn remove_in(map: &mut Mapping, path: &[String]) {
+pub(crate) fn remove_in(map: &mut Mapping, path: &[String]) {
     let (name, rest) = path.split_first().expect("a path");
     let Some(key) = key_of(map, name) else {
         return;

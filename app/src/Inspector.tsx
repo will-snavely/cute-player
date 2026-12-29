@@ -32,7 +32,7 @@ function secondsText(s: number): string {
 }
 
 /** A text box that commits when it loses focus or on Enter (Ctrl+Enter in a multi-line one). */
-function Field({
+export function Field({
   value,
   onCommit,
   disabled,

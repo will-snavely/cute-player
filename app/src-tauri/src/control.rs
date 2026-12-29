@@ -6,7 +6,7 @@
 //! about 30 times a second, `player-error` for problems. Display windows hear
 //! `video` (see video.rs).
 
-use crate::editing::{self, CueDetail, Db};
+use crate::editing::{self, CueDetail, Db, SetupDetail};
 use crate::video::{self, Shared};
 use cute_audio::output::{self, Output};
 use cute_audio::patch::{self, Follower};
@@ -79,6 +79,10 @@ pub enum Command {
     Detail {
         cue: String,
         reply: Sender<Result<CueDetail, String>>,
+    },
+    /// The show's setup, as edited, for the Show Setup window.
+    Setup {
+        reply: Sender<Result<SetupDetail, String>>,
     },
 }
 
@@ -157,6 +161,9 @@ pub struct EditView {
     pub can_redo: bool,
     /// The cue just added, to select.
     pub added: Option<String>,
+    /// The show as reopened, when the edit reopened it (its interfaces,
+    /// patch and warnings may have changed with its setup).
+    pub reopened: Option<Box<ShowView>>,
 }
 
 /// Why the show wasn't saved.
@@ -523,6 +530,14 @@ fn handle(app: &AppHandle, shared: &Shared, live: &mut Option<Live>, command: Co
             let _ = reply.send(result);
             return;
         }
+        Command::Setup { reply } => {
+            let result = match live.as_ref() {
+                Some(show) => Ok(editing::setup_detail(&show.editing.doc)),
+                None => Err("no show is open".to_string()),
+            };
+            let _ = reply.send(result);
+            return;
+        }
         _ if live.is_none() => Err("no show is open".to_string()),
         command => {
             let show = live.as_mut().expect("checked above");
@@ -548,7 +563,8 @@ fn handle(app: &AppHandle, shared: &Shared, live: &mut Option<Live>, command: Co
                 | Command::SetPatch { .. }
                 | Command::Edit { .. }
                 | Command::Save { .. }
-                | Command::Detail { .. } => unreachable!("handled above"),
+                | Command::Detail { .. }
+                | Command::Setup { .. } => unreachable!("handled above"),
             };
             let events = show.runner.sync();
             send_events(app, &events);
@@ -680,7 +696,7 @@ fn edited(
         }
         Change::Undo | Change::Redo => None,
     };
-    match edit {
+    let reopened = match edit {
         Some(edit) => {
             let Some(tried) = current
                 .editing
@@ -690,59 +706,83 @@ fn edited(
             else {
                 return Ok(edit_view(current));
             };
-            take_show(app, shared, live, tried.show().clone())?;
+            let reopened = take_show(app, shared, live, tried.show().clone())?;
             live.as_mut()
                 .expect("open after take_show")
                 .editing
                 .doc
                 .commit(tried);
+            reopened
         }
         None => {
             let doc = &mut current.editing.doc;
             let moved = if undoing { doc.undo() } else { doc.redo() }.cloned();
-            if let Some(show) = moved
-                && let Err(e) = take_show(app, shared, live, show)
-            {
-                let doc = &mut live.as_mut().expect("still open").editing.doc;
-                if undoing {
-                    doc.redo();
-                } else {
-                    doc.undo();
+            match moved.map(|show| take_show(app, shared, live, show)) {
+                Some(Err(e)) => {
+                    let doc = &mut live.as_mut().expect("still open").editing.doc;
+                    if undoing {
+                        doc.redo();
+                    } else {
+                        doc.undo();
+                    }
+                    return Err(e);
                 }
-                return Err(e);
+                Some(Ok(reopened)) => reopened,
+                None => None,
             }
         }
-    }
+    };
     let current = live.as_mut().expect("still open");
     current.source.show = current.editing.doc.show().clone();
     let events = current.runner.sync();
     send_events(app, &events);
     let mut view = edit_view(current);
     view.added = added;
+    view.reopened = reopened.map(Box::new);
     Ok(view)
 }
 
 /// Play an edited show: in the running engine when its cues are the same
-/// ones in the same places, else by reopening it (nothing may be running).
+/// ones in the same places (and its audio setup the same), else by
+/// reopening it (nothing may be running): then the show as reopened.
 /// On failure nothing has changed, and the show stays open.
 fn take_show(
     app: &AppHandle,
     shared: &Shared,
     live: &mut Option<Live>,
     show: Show,
-) -> Result<(), String> {
+) -> Result<Option<ShowView>, String> {
     let current = live.as_mut().ok_or("no show is open")?;
-    let refiled = new_files(&current.runner.engine.show, &show);
-    if refiled.is_empty() && show.same_shape(&current.runner.engine.show) {
-        return current.runner.update_show(show).map_err(|e| e.to_string());
+    let old = &current.runner.engine.show;
+    let refiled = new_files(old, &show);
+    let resetup = show.audio != old.audio;
+    // Where a chosen media folder finds files depends on media_dir.
+    let refolder = show.media_dir != old.media_dir;
+    if refiled.is_empty() && !resetup && !refolder && show.same_shape(old) {
+        current
+            .runner
+            .update_show(show)
+            .map_err(|e| e.to_string())?;
+        return Ok(None);
     }
     if !current.runner.engine.active().is_empty() {
-        return Err(if refiled.is_empty() {
+        return Err(if resetup {
+            "stop the show before changing its audio setup"
+        } else if refolder {
+            "stop the show before changing its media folder"
+        } else if refiled.is_empty() {
             "stop the show before adding, moving or deleting cues"
         } else {
             "stop the show before changing a cue's file"
         }
         .to_string());
+    }
+    // A device renamed keeps where it plays on this computer.
+    let mut new_patch = current.patch.clone();
+    for (old_id, new_id) in renamed_devices(old, &show) {
+        if let Some(slot) = new_patch.slots.remove(&old_id) {
+            new_patch.slots.insert(new_id, slot);
+        }
     }
     let source = &current.source;
     let files = MediaFiles::new(&show, &source.path).with_folder(source.media_folder.clone());
@@ -765,11 +805,11 @@ fn take_show(
         media,
         ..source.clone()
     };
-    match open(app, shared, edited, editing, patch.clone(), PatchHow::Saved) {
-        Ok((new, _)) => {
+    match open(app, shared, edited, editing, new_patch, PatchHow::Saved) {
+        Ok((new, view)) => {
             *live = Some(new);
             restore(live, playheads);
-            Ok(())
+            Ok(Some(view))
         }
         // Back as it was, so the show (and its edits) stay open.
         Err((e, editing)) => match open(app, shared, source, *editing, patch, PatchHow::Saved) {
@@ -781,6 +821,24 @@ fn take_show(
             Err((again, _)) => Err(format!("{e}; reopening as it was: {again}")),
         },
     }
+}
+
+/// Devices with a new id in the same place, the old id gone: (old, new).
+fn renamed_devices(old: &Show, new: &Show) -> Vec<(String, String)> {
+    let (before, after) = (&old.audio.devices, &new.audio.devices);
+    if before.len() != after.len() {
+        return Vec::new();
+    }
+    before
+        .iter()
+        .zip(after)
+        .filter(|(b, a)| {
+            b.id != a.id
+                && !after.iter().any(|x| x.id == b.id)
+                && !before.iter().any(|x| x.id == a.id)
+        })
+        .map(|(b, a)| (b.id.clone(), a.id.clone()))
+        .collect()
 }
 
 /// Cues in both shows whose media is another file in `new` (or the same
@@ -976,6 +1034,7 @@ fn edit_view(live: &Live) -> EditView {
         can_undo: doc.can_undo(),
         can_redo: doc.can_redo(),
         added: None,
+        reopened: None,
     }
 }
 

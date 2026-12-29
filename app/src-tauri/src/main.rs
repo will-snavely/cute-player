@@ -10,7 +10,7 @@ mod video;
 
 use control::{Command, EditView, OpenError, Patch, PatchHow, SaveProblem, ShowView};
 use cute_audio::patch_file::{self, PatchFile};
-use editing::{CueDetail, EditRequest};
+use editing::{CueDetail, EditRequest, SetupDetail, SetupRequest};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -94,6 +94,24 @@ fn ask_edit(control: &Control, change: control::Change) -> Result<EditView, Stri
 #[tauri::command(async)]
 fn edit_cue(control: State<'_, Control>, edit: EditRequest) -> Result<EditView, String> {
     ask_edit(&control, control::Change::Edit(edit.into()))
+}
+
+/// Change the open show's setup: its title and media folder, audio outputs
+/// and devices. A change to its audio or media folder reopens it (not while
+/// cues run).
+#[tauri::command(async)]
+fn edit_setup(control: State<'_, Control>, edit: SetupRequest) -> Result<EditView, String> {
+    ask_edit(&control, control::Change::Edit(edit.into()))
+}
+
+/// The open show's setup, as edited, for the Show Setup window.
+#[tauri::command(async)]
+fn setup_detail(control: State<'_, Control>) -> Result<SetupDetail, String> {
+    let (reply, answer) = mpsc::channel();
+    control.send(Command::Setup { reply })?;
+    answer
+        .recv()
+        .map_err(|_| "the player stopped".to_string())?
 }
 
 /// Store the levels ridden on a running cue in the cue: an edit, undone and saved like any.
@@ -439,6 +457,8 @@ fn main() {
             redo_edit,
             save_show,
             cue_detail,
+            edit_setup,
+            setup_detail,
             initial_show,
             close_show,
             devices,

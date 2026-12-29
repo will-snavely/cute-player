@@ -145,20 +145,20 @@ impl VideoSetup {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct AudioSetup {
     pub outputs: Vec<AudioOutput>,
     pub devices: Vec<AudioDevice>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct AudioOutput {
     pub id: String,
     pub name: String,
     pub channels: Vec<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct AudioDevice {
     pub id: String,
     pub name: String,

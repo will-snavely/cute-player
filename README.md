@@ -271,6 +271,19 @@ Open a show (or drop it on the window), and run it:
   and redone (also after changing the device patch), and a dot by the show's
   title marks unsaved ones; opening another show, reloading, closing or
   quitting asks to save them first.
+- **Show setup** (Edit → Show setup…) edits the show's own settings, behind
+  the same lock: its title and media folder, its **audio outputs** (id,
+  name, channels as a count or names) and **audio devices** (id, the
+  interface it was made for, and its routes: which device channels an
+  output's channels, or one channel, land on), each added, moved, edited
+  or deleted. Renaming an output carries the cue sends and routes that use
+  it along; renaming a device carries this computer's device patch along.
+  An output cues send to isn't deleted (the message names them; its
+  routes go with it), and a change that would leave a route or a cue's
+  matrix on a channel that's gone is refused. Changes to the outputs,
+  devices or media folder reopen the show on its devices, so they need
+  nothing running; the title can change any time. They're edits like any:
+  undone with Ctrl+Z, written by Save.
 - **Riding levels:** a running sound cue's **Levels** button (in Running)
   opens faders for its main level and each send level. Moving one changes
   that playback only, live, never the show; it works with the Edit lock on,
