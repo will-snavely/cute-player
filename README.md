@@ -275,14 +275,18 @@ Open a show (or drop it on the window), and run it:
   the same lock: its title and media folder, its **audio outputs** (id,
   name, channels as a count or names) and **audio devices** (id, the
   interface it was made for, and its routes: which device channels an
-  output's channels, or one channel, land on), each added, moved, edited
-  or deleted. Renaming an output carries the cue sends and routes that use
-  it along; renaming a device carries this computer's device patch along.
+  output's channels, or one channel, land on), its **stages** (id, name,
+  size in pixels) and **displays** (id, the monitor it was made for, the
+  stage it shows, and optionally a region of it), each added, moved,
+  edited or deleted. Renaming an output carries the cue sends and routes
+  that use it along; renaming a stage, the cues and displays on it;
+  renaming a device or display carries this computer's patch along.
   An output cues send to isn't deleted (the message names them; its
   routes go with it), and a change that would leave a route or a cue's
-  matrix on a channel that's gone is refused. Changes to the outputs,
-  devices or media folder reopen the show on its devices, so they need
-  nothing running; the title can change any time. They're edits like any:
+  matrix on a channel that's gone is refused; so is deleting a stage cues
+  or displays use, or a stage too small for a display's region. Changes
+  to anything but the title reopen the show on its devices and displays,
+  so they need nothing running; the title can change any time. They're edits like any:
   undone with Ctrl+Z, written by Save.
 - **Riding levels:** a running sound cue's **Levels** button (in Running)
   opens faders for its main level and each send level. Moving one changes

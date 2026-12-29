@@ -139,6 +139,8 @@ pub enum SetupRequest {
 pub enum PartName {
     Output,
     Device,
+    Stage,
+    Display,
 }
 
 impl From<PartName> for Part {
@@ -146,6 +148,8 @@ impl From<PartName> for Part {
         match p {
             PartName::Output => Part::Output,
             PartName::Device => Part::Device,
+            PartName::Stage => Part::Stage,
+            PartName::Display => Part::Display,
         }
     }
 }
@@ -194,6 +198,28 @@ pub struct SetupDetail {
     pub media_dir: Option<String>,
     pub outputs: Vec<OutputSetup>,
     pub devices: Vec<DeviceSetup>,
+    pub stages: Vec<StageSetup>,
+    pub displays: Vec<DisplaySetup>,
+}
+
+#[derive(Serialize)]
+pub struct StageSetup {
+    pub id: String,
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    /// The cues on it by name, and the displays that show it.
+    pub users: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub struct DisplaySetup {
+    pub id: String,
+    /// The monitor it was made for.
+    pub name: String,
+    pub stage: String,
+    /// [x, y, width, height]; None: the whole stage.
+    pub region: Option<[u32; 4]>,
 }
 
 #[derive(Serialize)]
@@ -250,6 +276,29 @@ pub fn setup_detail(doc: &Document) -> SetupDetail {
                 id: d.id.clone(),
                 name: d.name.clone(),
                 routes: d.routes.clone(),
+            })
+            .collect(),
+        stages: show
+            .video
+            .stages
+            .iter()
+            .map(|s| StageSetup {
+                id: s.id.clone(),
+                name: s.name.clone(),
+                width: s.width,
+                height: s.height,
+                users: cute_engine::setup::stage_users(show, &s.id),
+            })
+            .collect(),
+        displays: show
+            .video
+            .displays
+            .iter()
+            .map(|d| DisplaySetup {
+                id: d.id.clone(),
+                name: d.name.clone(),
+                stage: d.stage.clone(),
+                region: d.region.map(|r| [r.x, r.y, r.width, r.height]),
             })
             .collect(),
     }

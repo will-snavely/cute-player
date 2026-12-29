@@ -991,4 +991,16 @@ tr.paused .fill {
 .dialog .problem {
   color: var(--stop);
   user-select: text;
+}.setup-form .setup-select {
+  font: inherit;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 0.3rem 0.5rem;
+  width: 100%;
+}
+.setup-form > label.check {
+  display: flex;
+  gap: 0.5rem;
 }

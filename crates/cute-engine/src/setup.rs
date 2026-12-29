@@ -1,12 +1,13 @@
-//! Editing a show's setup: its title and media folder, and its audio outputs
-//! and devices. The edits themselves are [`Edit`](crate::edit::Edit)s
+//! Editing a show's setup: its title and media folder, its audio outputs and
+//! devices, its stages and displays. The edits themselves are [`Edit`](crate::edit::Edit)s
 //! (`Setting`, `AddPart`, `PartField`, `DeletePart`, `MovePart`); this is
 //! how they change the document, and what they must not break.
 //!
 //! An output or device is found by its id in the document. Renaming one
 //! carries what uses it along: an output's cue sends and device routes. An
 //! output cues send to can't be deleted (they're named); its device routes
-//! go with it.
+//! go with it. Renaming a stage carries the cues and displays on it along;
+//! one they use can't be deleted.
 
 use crate::edit::{EditError, key_of, remove_in, set_in};
 use crate::show::{Cue, CueKind, Send, Show};
@@ -23,6 +24,8 @@ pub const SETTINGS: [&str; 2] = ["title", "media_dir"];
 pub enum Part {
     Output,
     Device,
+    Stage,
+    Display,
 }
 
 impl Part {
@@ -31,6 +34,8 @@ impl Part {
         match self {
             Part::Output => ["audio", "outputs"],
             Part::Device => ["audio", "devices"],
+            Part::Stage => ["video", "stages"],
+            Part::Display => ["video", "displays"],
         }
     }
 
@@ -38,13 +43,24 @@ impl Part {
         match self {
             Part::Output => "audio output",
             Part::Device => "audio device",
+            Part::Stage => "stage",
+            Part::Display => "display",
         }
+    }
+
+    /// Its noun with "a" or "an".
+    fn a(self) -> String {
+        let n = self.noun();
+        let an = n.starts_with(['a', 'e', 'i', 'o', 'u']);
+        format!("{} {n}", if an { "an" } else { "a" })
     }
 
     fn ids(self, show: &Show) -> Vec<&str> {
         match self {
             Part::Output => show.audio.outputs.iter().map(|o| o.id.as_str()).collect(),
             Part::Device => show.audio.devices.iter().map(|d| d.id.as_str()).collect(),
+            Part::Stage => show.video.stages.iter().map(|s| s.id.as_str()).collect(),
+            Part::Display => show.video.displays.iter().map(|d| d.id.as_str()).collect(),
         }
     }
 }
@@ -109,7 +125,7 @@ fn index_of(items: &[Value], part: Part, id: &str) -> Result<usize> {
 /// A new id: not empty, not one another of its kind has.
 fn check_new_id(show: &Show, part: Part, id: &str) -> Result<()> {
     if id.trim().is_empty() {
-        return Err(EditError(format!("an {} needs an id", part.noun())));
+        return Err(EditError(format!("{} needs an id", part.a())));
     }
     if id.contains('.') && part == Part::Output {
         // Routes name an output's channel as output.channel.
@@ -119,8 +135,8 @@ fn check_new_id(show: &Show, part: Part, id: &str) -> Result<()> {
     }
     if part.ids(show).contains(&id) {
         return Err(EditError(format!(
-            "the show already has an {} {id:?}",
-            part.noun()
+            "the show already has {} {id:?}",
+            part.a()
         )));
     }
     Ok(())
@@ -150,7 +166,7 @@ pub(crate) fn setting(doc: &mut Value, name: &str, value: Option<&Value>) -> Res
 pub(crate) fn add(doc: &mut Value, show: &Show, part: Part, item: &Value) -> Result<()> {
     let id = get(item, "id")
         .and_then(text)
-        .ok_or_else(|| EditError(format!("an {} needs an id", part.noun())))?;
+        .ok_or_else(|| EditError(format!("{} needs an id", part.a())))?;
     check_new_id(show, part, &id)?;
     list_mut(doc, part)?.push(item.clone());
     Ok(())
@@ -171,7 +187,7 @@ pub(crate) fn field(
     if first == "id" {
         let new = value
             .and_then(text)
-            .ok_or_else(|| EditError(format!("an {} needs an id", part.noun())))?;
+            .ok_or_else(|| EditError(format!("{} needs an id", part.a())))?;
         if new == id {
             return Ok(());
         }
@@ -205,6 +221,18 @@ pub(crate) fn delete(doc: &mut Value, show: &Show, part: Part, id: &str) -> Resu
                 users.join(", "),
                 if one { "sends" } else { "send" },
                 if one { "its" } else { "their" },
+            )));
+        }
+    }
+    if part == Part::Stage {
+        let users = stage_users(show, id);
+        if !users.is_empty() {
+            let one = users.len() == 1;
+            return Err(EditError(format!(
+                "stage {id:?} can't be deleted: {} {} on it. Move {} to another stage first.",
+                users.join(", "),
+                if one { "is" } else { "are" },
+                if one { "that" } else { "those" },
             )));
         }
     }
@@ -315,7 +343,43 @@ fn rename(doc: &mut Value, part: Part, old: &str, new: &str) -> Result<()> {
             });
         });
     }
+    if part == Part::Stage {
+        let follow = |m: &mut Mapping| {
+            if let Some(k) = key_of(m, "stage")
+                && m.get(&k).and_then(text).as_deref() == Some(old)
+            {
+                m.insert(k, new.into());
+            }
+        };
+        for_each_cue(doc, &mut |cue| follow(cue));
+        if let Some(displays) = get_mut(doc, "video").and_then(|v| get_mut(v, "displays")) {
+            for d in displays.as_sequence_mut().into_iter().flatten() {
+                if let Value::Mapping(m) = d {
+                    follow(m);
+                }
+            }
+        }
+    }
     Ok(())
+}
+
+/// The cues that play on a stage (by name: not those on the first stage by
+/// default) and the displays that show it, as labels.
+pub fn stage_users(show: &Show, stage: &str) -> Vec<String> {
+    let mut out: Vec<String> = show
+        .walk()
+        .into_iter()
+        .filter(|c| c.visual().and_then(|v| v.stage.as_deref()) == Some(stage))
+        .map(|c| c.label())
+        .collect();
+    out.extend(
+        show.video
+            .displays
+            .iter()
+            .filter(|d| d.stage == stage)
+            .map(|d| format!("display {:?}", d.id)),
+    );
+    out
 }
 
 /// A cue's sends: a sound's, or a fade's.
@@ -652,5 +716,93 @@ cue_lists:
         })
         .unwrap();
         assert_eq!(d.show().audio.outputs[0].channels, ["1", "2"]);
+    }
+
+    const VIDEO: &str = "cute: 1
+video:
+  stages:
+    - {id: main, width: 1920, height: 1080}
+    - {id: cyc, name: Cyc, width: 4000, height: 1000}
+  displays:
+    - {id: left, name: DISPLAY2, stage: cyc, region: {x: 0, width: 2000, height: 1000}}
+    - {id: front, stage: main}
+cue_lists:
+  - id: main
+    cues:
+      - {type: image, id: i, number: 1, file: a.png, stage: cyc}
+      - {type: image, id: j, number: 2, file: b.png}
+";
+
+    #[test]
+    fn renaming_a_stage_carries_cues_and_displays_along() {
+        let mut d = Document::parse(VIDEO).unwrap();
+        d.apply(&field(Part::Stage, "cyc", &["id"], Some("wall")))
+            .unwrap();
+        let show = d.show();
+        assert_eq!(show.video.stages[1].id, "wall");
+        assert_eq!(show.video.displays[0].stage, "wall");
+        assert_eq!(
+            show.find("i").unwrap().visual().unwrap().stage.as_deref(),
+            Some("wall")
+        );
+        // The cue on the first stage by default names none still.
+        assert_eq!(show.find("j").unwrap().visual().unwrap().stage, None);
+    }
+
+    #[test]
+    fn a_stage_in_use_isnt_deleted_and_regions_stay_inside() {
+        let mut d = Document::parse(VIDEO).unwrap();
+        let e = d
+            .apply(&Edit::DeletePart {
+                part: Part::Stage,
+                id: "cyc".into(),
+            })
+            .unwrap_err();
+        assert!(e.0.contains("cue 1, display \"left\" are on it"), "{e}");
+        // Too small for the region a display shows.
+        let e = d
+            .apply(&field(Part::Stage, "cyc", &["width"], Some("1000")))
+            .unwrap_err();
+        assert!(e.0.contains("region goes outside stage"), "{e}");
+        // A display on a stage the show doesn't have.
+        let e = d
+            .apply(&field(Part::Display, "front", &["stage"], Some("nope")))
+            .unwrap_err();
+        assert!(e.0.contains("unknown stage"), "{e}");
+        let e = d
+            .apply(&Edit::AddPart {
+                part: Part::Stage,
+                item: yaml("{id: main, width: 10, height: 10}"),
+            })
+            .unwrap_err();
+        assert!(e.0.contains("already has a stage \"main\""), "{e}");
+        // Unused: fine.
+        d.apply(&Edit::AddPart {
+            part: Part::Stage,
+            item: yaml("{id: spare, width: 800, height: 600}"),
+        })
+        .unwrap();
+        d.apply(&field(Part::Display, "front", &["stage"], Some("spare")))
+            .unwrap();
+        d.apply(&field(
+            Part::Display,
+            "front",
+            &["region"],
+            Some("{x: 0, y: 0, width: 400, height: 600}"),
+        ))
+        .unwrap();
+        d.apply(&Edit::DeletePart {
+            part: Part::Display,
+            id: "left".into(),
+        })
+        .unwrap();
+        d.apply(&Edit::DeletePart {
+            part: Part::Stage,
+            id: "cyc".into(),
+        })
+        .unwrap_err(); // cue 1 is still on it
+        let show = d.show();
+        assert_eq!(show.video.displays.len(), 1);
+        assert_eq!(show.video.displays[0].region.unwrap().width, 400);
     }
 }

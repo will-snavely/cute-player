@@ -25,7 +25,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 /// How far ahead of what's heard the engine runs.
 const LOOKAHEAD: f64 = 0.05;
@@ -164,6 +164,8 @@ pub struct EditView {
     /// The show as reopened, when the edit reopened it (its interfaces,
     /// patch and warnings may have changed with its setup).
     pub reopened: Option<Box<ShowView>>,
+    /// Displays renamed (old, new): the window moves their saved places.
+    pub display_renames: Vec<(String, String)>,
 }
 
 /// Why the show wasn't saved.
@@ -635,6 +637,7 @@ fn edited(
     change: Change,
 ) -> Result<EditView, String> {
     let current = live.as_mut().ok_or("no show is open")?;
+    let displays_before = display_ids(&current.runner.engine.show);
     let mut added = None;
     let undoing = matches!(change, Change::Undo);
     let edit = match change {
@@ -739,6 +742,7 @@ fn edited(
     let mut view = edit_view(current);
     view.added = added;
     view.reopened = reopened.map(Box::new);
+    view.display_renames = renamed(&displays_before, &display_ids(&current.runner.engine.show));
     Ok(view)
 }
 
@@ -756,9 +760,10 @@ fn take_show(
     let old = &current.runner.engine.show;
     let refiled = new_files(old, &show);
     let resetup = show.audio != old.audio;
+    let restage = show.video != old.video;
     // Where a chosen media folder finds files depends on media_dir.
     let refolder = show.media_dir != old.media_dir;
-    if refiled.is_empty() && !resetup && !refolder && show.same_shape(old) {
+    if refiled.is_empty() && !resetup && !restage && !refolder && show.same_shape(old) {
         current
             .runner
             .update_show(show)
@@ -768,6 +773,8 @@ fn take_show(
     if !current.runner.engine.active().is_empty() {
         return Err(if resetup {
             "stop the show before changing its audio setup"
+        } else if restage {
+            "stop the show before changing its stages or displays"
         } else if refolder {
             "stop the show before changing its media folder"
         } else if refiled.is_empty() {
@@ -779,11 +786,14 @@ fn take_show(
     }
     // A device renamed keeps where it plays on this computer.
     let mut new_patch = current.patch.clone();
-    for (old_id, new_id) in renamed_devices(old, &show) {
+    for (old_id, new_id) in renamed(&device_ids(old), &device_ids(&show)) {
         if let Some(slot) = new_patch.slots.remove(&old_id) {
             new_patch.slots.insert(new_id, slot);
         }
     }
+    // And a display renamed, where it shows.
+    let redisplayed = renamed(&display_ids(old), &display_ids(&show));
+    move_placements(app, &redisplayed, false);
     let source = &current.source;
     let files = MediaFiles::new(&show, &source.path).with_folder(source.media_folder.clone());
     let mut known = source.media.clone();
@@ -812,33 +822,57 @@ fn take_show(
             Ok(Some(view))
         }
         // Back as it was, so the show (and its edits) stay open.
-        Err((e, editing)) => match open(app, shared, source, *editing, patch, PatchHow::Saved) {
-            Ok((old, _)) => {
-                *live = Some(old);
-                restore(live, before);
-                Err(e)
+        Err((e, editing)) => {
+            move_placements(app, &redisplayed, true);
+            match open(app, shared, source, *editing, patch, PatchHow::Saved) {
+                Ok((old, _)) => {
+                    *live = Some(old);
+                    restore(live, before);
+                    Err(e)
+                }
+                Err((again, _)) => Err(format!("{e}; reopening as it was: {again}")),
             }
-            Err((again, _)) => Err(format!("{e}; reopening as it was: {again}")),
-        },
+        }
     }
 }
 
-/// Devices with a new id in the same place, the old id gone: (old, new).
-fn renamed_devices(old: &Show, new: &Show) -> Vec<(String, String)> {
-    let (before, after) = (&old.audio.devices, &new.audio.devices);
+fn device_ids(show: &Show) -> Vec<String> {
+    show.audio.devices.iter().map(|d| d.id.clone()).collect()
+}
+
+fn display_ids(show: &Show) -> Vec<String> {
+    show.video.displays.iter().map(|d| d.id.clone()).collect()
+}
+
+/// Ids renamed in place (a new id where an old one was, the old one gone,
+/// as many as before): (old, new).
+fn renamed(before: &[String], after: &[String]) -> Vec<(String, String)> {
     if before.len() != after.len() {
         return Vec::new();
     }
     before
         .iter()
         .zip(after)
-        .filter(|(b, a)| {
-            b.id != a.id
-                && !after.iter().any(|x| x.id == b.id)
-                && !before.iter().any(|x| x.id == a.id)
-        })
-        .map(|(b, a)| (b.id.clone(), a.id.clone()))
+        .filter(|(b, a)| b != a && !after.contains(b) && !before.contains(a))
+        .map(|(b, a)| (b.clone(), a.clone()))
         .collect()
+}
+
+/// Move renamed displays' places in the display patch (back, with `undo`).
+fn move_placements(app: &AppHandle, renames: &[(String, String)], undo: bool) {
+    if renames.is_empty() {
+        return;
+    }
+    let placements = app.state::<video::Placements>();
+    let mut guard = placements.0.lock().expect("placements lock");
+    if let Some(patch) = guard.as_mut() {
+        for (old, new) in renames {
+            let (from, to) = if undo { (new, old) } else { (old, new) };
+            if let Some(p) = patch.displays.remove(from) {
+                patch.displays.insert(to.clone(), p);
+            }
+        }
+    }
 }
 
 /// Cues in both shows whose media is another file in `new` (or the same
@@ -1035,6 +1069,7 @@ fn edit_view(live: &Live) -> EditView {
         can_redo: doc.can_redo(),
         added: None,
         reopened: None,
+        display_renames: Vec::new(),
     }
 }
 

@@ -8,16 +8,30 @@ import {
   errorText,
   player,
   type DeviceSetup,
+  type DisplaySetup,
   type EditView,
   type OutputSetup,
   type PartName,
   type SetupDetail,
   type SetupRequest,
   type ShowView,
+  type StageSetup,
 } from "./api";
 import { Field } from "./Inspector";
 
-type Tab = "general" | "outputs" | "devices";
+type Tab = "general" | "outputs" | "devices" | "stages" | "displays";
+
+/** The outputs, devices, stages or displays of a setup. */
+function itemsOf(d: SetupDetail, part: PartName): { id: string }[] {
+  return part === "output" ? d.outputs : part === "device" ? d.devices : part === "stage" ? d.stages : d.displays;
+}
+
+const NOUNS: Record<PartName, string> = {
+  output: "audio output",
+  device: "audio device",
+  stage: "stage",
+  display: "display",
+};
 
 /** An id like `base` that none of `taken` is: base, base2, base3... */
 function freeId(base: string, taken: string[]): string {
@@ -68,16 +82,28 @@ export function ShowSetupDialog({
 }) {
   const [detail, setDetail] = useState<SetupDetail | null>(null);
   const [tab, setTab] = useState<Tab>("general");
-  const [output, setOutput] = useState<string | null>(null);
-  const [device, setDevice] = useState<string | null>(null);
+  const [picked, setPicked] = useState<Record<PartName, string | null>>({
+    output: null,
+    device: null,
+    stage: null,
+    display: null,
+  });
+  const pick = (part: PartName, id: string | null) => setPicked((p) => ({ ...p, [part]: id }));
   const [problem, setProblem] = useState<string | null>(null);
 
   const reload = useCallback(async () => {
     try {
       const d = await player.setupDetail();
       setDetail(d);
-      setOutput((o) => (o && d.outputs.some((x) => x.id === o) ? o : d.outputs[0]?.id ?? null));
-      setDevice((v) => (v && d.devices.some((x) => x.id === v) ? v : d.devices[0]?.id ?? null));
+      // Keep each pick while it's there, else the first.
+      setPicked((p) => {
+        const keep = (part: PartName) => {
+          const ids = itemsOf(d, part).map((x) => x.id);
+          const now = p[part];
+          return now && ids.includes(now) ? now : ids[0] ?? null;
+        };
+        return { output: keep("output"), device: keep("device"), stage: keep("stage"), display: keep("display") };
+      });
     } catch (e) {
       setProblem(errorText(e));
     }
@@ -103,22 +129,23 @@ export function ShowSetupDialog({
 
   const add = async (part: PartName) => {
     if (!detail) return;
-    const list = part === "output" ? detail.outputs : detail.devices;
-    const id = freeId(part, list.map((x) => x.id));
-    const item = part === "output" ? { id, channels: 2 } : { id };
-    if (await change({ kind: "add", part, item })) {
-      if (part === "output") setOutput(id);
-      else setDevice(id);
-    }
+    const id = freeId(part, itemsOf(detail, part).map((x) => x.id));
+    const firstStage = detail.stages[0]?.id;
+    const item =
+      part === "output"
+        ? { id, channels: 2 }
+        : part === "stage"
+          ? { id, width: 1920, height: 1080 }
+          : part === "display"
+            ? { id, stage: firstStage }
+            : { id };
+    if (await change({ kind: "add", part, item })) pick(part, id);
   };
 
   const rename = async (part: PartName, id: string, text: string) => {
     const to = text.trim();
     const made = await change({ kind: "field", part, id, path: ["id"], value: to });
-    if (made) {
-      if (part === "output") setOutput(to);
-      else setDevice(to);
-    }
+    if (made) pick(part, to);
     return made;
   };
 
@@ -126,7 +153,7 @@ export function ShowSetupDialog({
   const note = locked
     ? "Unlock editing (Edit menu) to change the show's setup."
     : running
-      ? "Stop the show to change its outputs, devices or media folder (that reopens it). The title can change now."
+      ? "Stop the show to change its outputs, devices, stages, displays or media folder (that reopens it). The title can change now."
       : "Changes are made to the show as you go, like any edit: undo them with Ctrl+Z, keep them with Save.";
 
   return (
@@ -140,6 +167,8 @@ export function ShowSetupDialog({
               ["general", "General"],
               ["outputs", "Audio outputs"],
               ["devices", "Audio devices"],
+              ["stages", "Stages"],
+              ["displays", "Displays"],
             ] as [Tab, string][]
           ).map(([id, text]) => (
             <button
@@ -187,8 +216,8 @@ export function ShowSetupDialog({
           <PartPane
             part="output"
             items={detail.outputs}
-            selected={output}
-            onSelect={setOutput}
+            selected={picked.output}
+            onSelect={(id) => pick("output", id)}
             disabled={disabled}
             onAdd={() => void add("output")}
             change={change}
@@ -205,8 +234,8 @@ export function ShowSetupDialog({
           <PartPane
             part="device"
             items={detail.devices}
-            selected={device}
-            onSelect={setDevice}
+            selected={picked.device}
+            onSelect={(id) => pick("device", id)}
             disabled={disabled}
             onAdd={() => void add("device")}
             change={change}
@@ -220,6 +249,50 @@ export function ShowSetupDialog({
                 disabled={disabled}
                 change={change}
                 rename={(t) => rename("device", d.id, t)}
+              />
+            )}
+          </PartPane>
+        )}
+
+        {detail && tab === "stages" && (
+          <PartPane
+            part="stage"
+            items={detail.stages}
+            selected={picked.stage}
+            onSelect={(id) => pick("stage", id)}
+            disabled={disabled}
+            onAdd={() => void add("stage")}
+            change={change}
+            describe={(s) => `${s.width} × ${s.height}${s.name ? ` · ${s.name}` : ""}`}
+            empty="The show has no stages: video and image cues need one to play on."
+          >
+            {(s) => <StageForm stage={s} disabled={disabled} change={change} rename={(t) => rename("stage", s.id, t)} />}
+          </PartPane>
+        )}
+
+        {detail && tab === "displays" && (
+          <PartPane
+            part="display"
+            items={detail.displays}
+            selected={picked.display}
+            onSelect={(id) => pick("display", id)}
+            disabled={disabled || detail.stages.length === 0}
+            onAdd={() => void add("display")}
+            change={change}
+            describe={(d) => `${d.stage}${d.name ? ` · ${d.name}` : ""}`}
+            empty={
+              detail.stages.length === 0
+                ? "Add a stage first: a display shows one."
+                : "The show has no displays: its first stage shows in a preview window."
+            }
+          >
+            {(d) => (
+              <DisplayForm
+                display={d}
+                stages={detail.stages}
+                disabled={disabled}
+                change={change}
+                rename={(t) => rename("display", d.id, t)}
               />
             )}
           </PartPane>
@@ -266,11 +339,11 @@ function PartPane<T extends { id: string }>({
 }) {
   const index = items.findIndex((x) => x.id === selected);
   const current = index >= 0 ? items[index] : null;
-  const noun = part === "output" ? "output" : "device";
+  const noun = NOUNS[part];
   return (
     <div className="setup-pane">
       <div className="setup-list">
-        <ul role="listbox" aria-label={`Audio ${noun}s`}>
+        <ul role="listbox" aria-label={`${noun}s`}>
           {items.map((x, i) => (
             <li
               key={x.id}
@@ -289,7 +362,7 @@ function PartPane<T extends { id: string }>({
           {items.length === 0 && <li className="muted small">{empty}</li>}
         </ul>
         <div className="setup-list-buttons">
-          <button disabled={disabled} onClick={onAdd} title={`Add an audio ${noun}`}>
+          <button disabled={disabled} onClick={onAdd} title={`Add ${/^[aeiou]/.test(noun) ? "an" : "a"} ${noun}`}>
             Add
           </button>
           <button
@@ -493,6 +566,165 @@ function DeviceForm({
       <p className="muted small">
         An output's channels land on the device channels listed, in order; one channel (mains.L) lands on each listed.
         Where the device plays on this computer is the Audio menu's device patch.
+      </p>
+    </>
+  );
+}
+
+/** A whole number of pixels, at least `min`; undefined: not one. */
+function parsePixels(text: string, min: number): number | undefined {
+  const t = text.trim();
+  return /^\d+$/.test(t) && Number(t) >= min ? Number(t) : undefined;
+}
+
+function StageForm({
+  stage,
+  disabled,
+  change,
+  rename,
+}: {
+  stage: StageSetup;
+  disabled: boolean;
+  change: (edit: SetupRequest) => Promise<boolean>;
+  rename: (text: string) => Promise<boolean>;
+}) {
+  const field = (path: string[], value: unknown) =>
+    change({ kind: "field", part: "stage", id: stage.id, path, value });
+  const size = (key: "width" | "height", t: string) => {
+    const n = parsePixels(t, 1);
+    return n === undefined ? false : field([key], n);
+  };
+  return (
+    <>
+      <label>
+        <span>Id</span>
+        <Field
+          label="Stage id"
+          value={stage.id}
+          disabled={disabled}
+          title="Cues and displays name it by this id; renaming it changes them too"
+          onCommit={rename}
+        />
+      </label>
+      <label>
+        <span>Name</span>
+        <Field label="Stage name" value={stage.name} disabled={disabled} onCommit={(t) => field(["name"], t.trim() || null)} />
+      </label>
+      <label>
+        <span>Width</span>
+        <Field label="Stage width" value={String(stage.width)} disabled={disabled} onCommit={(t) => size("width", t)} />
+      </label>
+      <label>
+        <span>Height</span>
+        <Field label="Stage height" value={String(stage.height)} disabled={disabled} onCommit={(t) => size("height", t)} />
+      </label>
+      <p className="muted small">
+        A stage is a canvas in pixels that cues are placed on; displays show it, or part of it.{" "}
+        {stage.users.length > 0 ? `On it: ${stage.users.join(", ")}.` : "No cue or display names it."} A video or image
+        cue that names no stage plays on the first.
+      </p>
+    </>
+  );
+}
+
+function DisplayForm({
+  display,
+  stages,
+  disabled,
+  change,
+  rename,
+}: {
+  display: DisplaySetup;
+  stages: StageSetup[];
+  disabled: boolean;
+  change: (edit: SetupRequest) => Promise<boolean>;
+  rename: (text: string) => Promise<boolean>;
+}) {
+  const field = (path: string[], value: unknown) =>
+    change({ kind: "field", part: "display", id: display.id, path, value });
+  const stage = stages.find((s) => s.id === display.stage);
+  const region = display.region;
+  const setRegion = (r: [number, number, number, number] | null) =>
+    field(["region"], r && { x: r[0], y: r[1], width: r[2], height: r[3] });
+  const regionField = (i: number, label: string) => (
+    <label>
+      <span>{label}</span>
+      <Field
+        label={`Region ${label.toLowerCase()}`}
+        value={region ? String(region[i]) : ""}
+        disabled={disabled || !region}
+        onCommit={(t) => {
+          const n = parsePixels(t, i < 2 ? 0 : 1);
+          if (n === undefined || !region) return false;
+          const r = [...region] as [number, number, number, number];
+          r[i] = n;
+          return setRegion(r);
+        }}
+      />
+    </label>
+  );
+  return (
+    <>
+      <label>
+        <span>Id</span>
+        <Field
+          label="Display id"
+          value={display.id}
+          disabled={disabled}
+          title="This computer's display patch follows a rename"
+          onCommit={rename}
+        />
+      </label>
+      <label>
+        <span>Monitor</span>
+        <Field
+          label="Monitor name"
+          value={display.name}
+          disabled={disabled}
+          placeholder="the monitor it was made for"
+          title="Matched against connected monitors when the show opens"
+          onCommit={(t) => field(["name"], t.trim() || null)}
+        />
+      </label>
+      <label>
+        <span>Stage</span>
+        <select
+          aria-label="Display stage"
+          className="setup-select"
+          value={display.stage}
+          disabled={disabled}
+          onChange={(e) => void field(["stage"], e.currentTarget.value)}
+        >
+          {!stage && <option value={display.stage}>{display.stage} (not in the show)</option>}
+          {stages.map((s) => (
+            <option key={s.id} value={s.id}>
+              {s.id} · {s.width} × {s.height}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={region !== null}
+          disabled={disabled || !stage}
+          onChange={(e) => void setRegion(e.currentTarget.checked && stage ? [0, 0, stage.width, stage.height] : null)}
+        />
+        <span>Shows part of the stage</span>
+      </label>
+      {region && (
+        <>
+          {regionField(0, "X")}
+          {regionField(1, "Y")}
+          {regionField(2, "Width")}
+          {regionField(3, "Height")}
+        </>
+      )}
+      <p className="muted small">
+        {region
+          ? `Shows ${region[2]} × ${region[3]} of the stage from (${region[0]}, ${region[1]}), its top-left corner.`
+          : "Shows the whole stage."}{" "}
+        Where it shows on this computer is the Video menu's display patch.
       </p>
     </>
   );
