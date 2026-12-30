@@ -415,6 +415,10 @@ tr.inspected td {
   background: var(--panel);
   padding: 0.5rem 1rem 0.75rem;
 }
+/* Several cues selected: a summary where the inspector was. */
+.inspector.selection p {
+  margin: 0;
+}
 .inspector-head {
   display: flex;
   align-items: baseline;

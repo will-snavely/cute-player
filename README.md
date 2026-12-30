@@ -273,6 +273,14 @@ Open a show (or drop it on the window), and run it:
   the selected cue in a new group, **Ctrl+Shift+G** replaces a group with
   its cues. **Change…** by the file in the Basics tab gives a media cue
   another file (its `source` and `sha256`, about the old file, go).
+  **Several cues** can be selected with the lock off: Ctrl-click adds a
+  cue or takes it out, Shift-click (or Shift+↑ ↓) selects a range, Ctrl+A
+  the whole list; the inspector then shows how many. Delete, Move up and
+  down, Duplicate and Group act on them all, as one undo: moved cues land
+  together in the order they were in, copies go together after the last
+  one (pointing at each other's copies), and Group puts them in one new
+  group where the first was. Drag one of them to move them all. Deleting
+  them is refused only while a cue that isn't among them points at one.
   **Cue lists** have a tab each: with the lock off, **+** (or Cue → New cue
   list) adds an empty one, last, and names it as you type; double-click a
   tab (or Cue → Rename cue list) to rename one, which works while cues run.

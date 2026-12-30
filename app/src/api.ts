@@ -187,6 +187,8 @@ export interface EditView {
   can_redo: boolean;
   /** The cue just added (add_cue), to select. */
   added?: string | null;
+  /** All the cues just made, when several were (duplicated), to select. */
+  added_all?: string[];
   /** The cue list just added (add_list), to show. */
   added_list?: string | null;
   /** The show as reopened, when the edit reopened it (a setup change): its interfaces, patch, warnings. */
@@ -465,8 +467,10 @@ export const player = {
    * Not while cues run. The view's `added` is the new cue. */
   addCue: (list: string, after: string | null, kind: string, file: string | null) =>
     invoke<EditView>("add_cue", { list, after, kind, file }),
-  /** Delete a cue (a group with its cues); refused while others point at it, or while cues run. */
-  deleteCue: (cue: string) => invoke<EditView>("delete_cue", { cue }),
+  // The cue commands below take the cues selected, one or several (each a group with its
+  // cues; one undo for all). Not while cues run.
+  /** Delete cues; refused while cues not among them point at them. */
+  deleteCues: (cues: string[]) => invoke<EditView>("delete_cues", { cues }),
   /** Write a new blank show at path (titled after the file), to open next. */
   newShow: (path: string) => invoke<void>("new_show", { path }),
   /** Add an empty cue list, last, named "List N" (the view's added_list). Not while cues run. */
@@ -476,16 +480,17 @@ export const player = {
   /** Delete a cue list with its cues; refused for the last list, while cues elsewhere
    * point at its cues, or while cues run. */
   deleteList: (list: string) => invoke<EditView>("delete_list", { list }),
-  /** Move a cue (a group with its cues): just before or after another, or last in a group. */
-  moveCue: (cue: string, to: Spot) => invoke<EditView>("move_cue", { cue, to }),
-  /** Move Up (or Down): past the next cue at its level, or out of its group. */
-  nudgeCue: (cue: string, up: boolean) => invoke<EditView>("nudge_cue", { cue, up }),
-  /** Put a cue in a new group (the view's `added`). */
-  groupCue: (cue: string) => invoke<EditView>("group_cue", { cue }),
-  /** Replace a group with its cues. */
-  ungroupCue: (cue: string) => invoke<EditView>("ungroup_cue", { cue }),
-  /** Copy a cue (a group with its cues) just after it (the view's `added`). */
-  duplicateCue: (cue: string) => invoke<EditView>("duplicate_cue", { cue }),
+  /** Move cues together, in their order: just before or after a cue, or last in a group.
+   * Onto one of them, the others gather round it. */
+  moveCues: (cues: string[], to: Spot) => invoke<EditView>("move_cues", { cues, to }),
+  /** Move Up (or Down): the cues together, past the next cue, or out of a group. */
+  nudgeCues: (cues: string[], up: boolean) => invoke<EditView>("nudge_cues", { cues, up }),
+  /** Put cues in one new group, where the first was (the view's `added`). */
+  groupCues: (cues: string[]) => invoke<EditView>("group_cues", { cues }),
+  /** Replace groups with their cues. */
+  ungroupCues: (cues: string[]) => invoke<EditView>("ungroup_cues", { cues }),
+  /** Copy cues together just after the last of them (the view's `added_all`). */
+  duplicateCues: (cues: string[]) => invoke<EditView>("duplicate_cues", { cues }),
   /** Give a media cue another file (a path as picked). */
   changeFile: (cue: string, file: string) => invoke<EditView>("change_file", { cue, file }),
   /** Change the show's setup. A change to its audio or media folder reopens it: not while cues run. */

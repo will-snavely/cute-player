@@ -195,6 +195,11 @@ export default function App() {
   const [recent, setRecent] = useState<string[]>(recentShows);
   /** The cue clicked last (the inspector shows it; else the standby cue). */
   const [selected, setSelected] = useState<string | null>(null);
+  /** With editing unlocked, the cues selected together (Ctrl- or Shift-click), in list
+   * order, the inspected one among them; empty or one: just the inspected cue. */
+  const [picked, setPicked] = useState<string[]>([]);
+  /** Where a Shift-click range starts: the cue clicked last without Shift. */
+  const anchor = useRef<string | null>(null);
   const [detail, setDetail] = useState<CueDetail | null>(null);
   /** The Edit lock: cues can be edited only while it's off. Locked at each start. */
   const [unlocked, setUnlocked] = useState(false);
@@ -390,6 +395,7 @@ export default function App() {
         if (besideFile) notify(`Using the patch in ${baseName(besideFile)}.`);
         setShow(view);
         setSelected(null);
+        setPicked([]);
         setListId(view.lists[0]?.id ?? null);
         setStatus(null);
         setLog([]);
@@ -684,6 +690,8 @@ export default function App() {
       const i = list.cues.findIndex((c) => c.id === playhead);
       const next = i < 0 ? 0 : Math.min(list.cues.length - 1, Math.max(0, i + by));
       setSelected(list.cues[next].id);
+      setPicked([]);
+      anchor.current = list.cues[next].id;
       call(player.standby(list.id, list.cues[next].id));
     },
     [list, playhead, call],
@@ -732,6 +740,8 @@ export default function App() {
       } else if (e.key === "Escape") {
         e.preventDefault();
         stopAll();
+      } else if (e.shiftKey && unlocked && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+        // Editing: Shift+↑ ↓ select more cues (the cues' own keys, below).
       } else if (e.key === "ArrowDown" && !e.altKey) {
         e.preventDefault();
         moveStandby(1);
@@ -745,7 +755,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [go, stopAll, moveStandby, chooseFile, saveShow, undo, redo]);
+  }, [go, stopAll, moveStandby, chooseFile, saveShow, undo, redo, unlocked]);
 
   const standbyRow = playhead ? cues.get(playhead) : undefined;
 
@@ -754,6 +764,35 @@ export default function App() {
   // list shown (a cue added there goes after it, so it must be).
   const selectedHere = !!selected && !!list?.cues.some((c) => c.id === selected);
   const inspected = unlocked && selectedHere ? selected : playhead;
+  // The cues the Cue menu acts on: those selected together, else the inspected one.
+  const pickedHere = unlocked && list ? list.cues.filter((c) => picked.includes(c.id)).map((c) => c.id) : [];
+  const selection: string[] = pickedHere.length > 1 ? pickedHere : inspected ? [inspected] : [];
+  const several = selection.length > 1;
+  const selectionRef = useRef(selection);
+  selectionRef.current = selection;
+  /** Select more cues: Ctrl-click adds a cue or takes it out; Shift-click (and
+   * Shift+↑ ↓) selects the cues from the anchor to it. The cue reached is inspected. */
+  const pick = useCallback(
+    (id: string, how: "toggle" | "range") => {
+      if (!list) return;
+      const order = list.cues.map((c) => c.id);
+      const now = selectionRef.current;
+      let next: string[];
+      if (how === "toggle") {
+        next = now.includes(id) ? now.filter((x) => x !== id) : [...now, id];
+        anchor.current = id;
+      } else {
+        const from = anchor.current && order.includes(anchor.current) ? anchor.current : (now[0] ?? id);
+        const [a, b] = [order.indexOf(from), order.indexOf(id)].sort((x, y) => x - y);
+        next = order.slice(a, b + 1);
+      }
+      next = order.filter((x) => next.includes(x));
+      setPicked(next);
+      const focus = next.includes(id) ? id : (next.at(-1) ?? null);
+      if (focus) setSelected(focus);
+    },
+    [list],
+  );
   const lists = show?.lists;
   useEffect(() => {
     if (!inspected || !lists) {
@@ -804,14 +843,17 @@ export default function App() {
       ? "Unlock editing (Edit menu) to add, move or delete cues."
       : anythingRunning
         ? "Stop the show to add, move or delete cues."
-        : "Cues are added after the selected one. Drag cues to move them.";
+        : "Cues are added after the selected one. Drag cues to move them; Ctrl- or Shift-click to select several.";
 
   // A cue the native side made (added, grouped, duplicated): select it, stand it by.
+  // Several duplicated: all selected, the first stood by.
   const selectMade = useCallback(
     (view: EditView) => {
       edited(view);
       if (view.added && list) {
         setSelected(view.added);
+        setPicked(view.added_all && view.added_all.length > 1 ? view.added_all : []);
+        anchor.current = view.added;
         call(player.standby(list.id, view.added));
       }
     },
@@ -826,27 +868,31 @@ export default function App() {
     [selectMade, notify],
   );
 
+  // These act on the selection: the cues selected together, else the inspected one.
   const nudgeCue = useCallback(
-    (up: boolean) => inspected && restructure("moved", () => player.nudgeCue(inspected, up)),
-    [inspected, restructure],
-  );
-  const moveCue = useCallback(
-    (cue: string, to: Spot) => restructure("moved", () => player.moveCue(cue, to)),
+    (up: boolean) => {
+      const sel = selectionRef.current;
+      if (sel.length) restructure("moved", () => player.nudgeCues(sel, up));
+    },
     [restructure],
   );
-  const duplicateCue = useCallback(
-    () => inspected && restructure("duplicated", () => player.duplicateCue(inspected)),
-    [inspected, restructure],
+  const moveCues = useCallback(
+    (moving: string[], to: Spot) => restructure("moved", () => player.moveCues(moving, to)),
+    [restructure],
   );
-  const groupCue = useCallback(
-    () => inspected && restructure("grouped", () => player.groupCue(inspected)),
-    [inspected, restructure],
-  );
-  const inspectedIsGroup = !!inspected && cues.get(inspected)?.kind === "group";
-  const ungroupCue = useCallback(
-    () => inspected && restructure("ungrouped", () => player.ungroupCue(inspected)),
-    [inspected, restructure],
-  );
+  const duplicateCue = useCallback(() => {
+    const sel = selectionRef.current;
+    if (sel.length) restructure("duplicated", () => player.duplicateCues(sel));
+  }, [restructure]);
+  const groupCue = useCallback(() => {
+    const sel = selectionRef.current;
+    if (sel.length) restructure("grouped", () => player.groupCues(sel));
+  }, [restructure]);
+  const selectedGroups = selection.filter((id) => cues.get(id)?.kind === "group");
+  const ungroupCue = useCallback(() => {
+    const groups = selectionRef.current.filter((id) => cues.get(id)?.kind === "group");
+    if (groups.length) restructure("ungrouped", () => player.ungroupCues(groups));
+  }, [cues, restructure]);
 
   const changeFile = useCallback(async () => {
     if (!show || !detail?.media) return;
@@ -863,16 +909,21 @@ export default function App() {
 
   // Dragging a cue to move it: past a few pixels, the row under the pointer
   // says where it goes (its top half: before it; bottom half: after it; a
-  // group's lower part: into it), below the last row: the list's end.
-  const [drag, setDrag] = useState<{ cue: string; spot: Spot | null; over: string | null; at: string } | null>(
+  // group's lower part: into it), below the last row: the list's end. A
+  // selected cue drags all the selected ones along.
+  const [drag, setDrag] = useState<{ cues: string[]; spot: Spot | null; over: string | null; at: string } | null>(
     null,
   );
-  const dragStart = useRef<{ cue: string; x: number; y: number } | null>(null);
+  const dragStart = useRef<{ cues: string[]; x: number; y: number } | null>(null);
   const dragged = useRef(false);
   const listCues = list?.cues;
   useEffect(() => {
     if (!canRestructure || !listCues) return;
-    const spotAt = (cue: string, x: number, y: number): { spot: Spot | null; over: string | null; at: string } => {
+    const spotAt = (
+      moving: string[],
+      x: number,
+      y: number,
+    ): { spot: Spot | null; over: string | null; at: string } => {
       const row = (document.elementFromPoint(x, y) as HTMLElement | null)?.closest("tr[data-cue]") as
         | HTMLElement
         | null;
@@ -880,7 +931,7 @@ export default function App() {
       if (!row) {
         const body = document.querySelector(".cuelist tbody");
         const last = listCues.filter((c) => c.depth === 0).at(-1);
-        if (body && last && y > body.getBoundingClientRect().bottom && last.id !== cue) {
+        if (body && last && y > body.getBoundingClientRect().bottom && !moving.includes(last.id)) {
           return { spot: { after: last.id }, over: listCues.at(-1)?.id ?? null, at: "after" };
         }
         return none;
@@ -889,7 +940,7 @@ export default function App() {
       const r = row.getBoundingClientRect();
       const part = (y - r.top) / r.height;
       const isGroup = row.dataset.group === "true";
-      if (id === cue) return none;
+      if (moving.includes(id)) return none;
       if (isGroup && part > 0.35) return { spot: { into: id }, over: id, at: "into" };
       return part < 0.5
         ? { spot: { before: id }, over: id, at: "before" }
@@ -900,15 +951,15 @@ export default function App() {
       if (!start) return;
       if (!dragged.current && Math.hypot(e.clientX - start.x, e.clientY - start.y) < 6) return;
       dragged.current = true;
-      setDrag({ cue: start.cue, ...spotAt(start.cue, e.clientX, e.clientY) });
+      setDrag({ cues: start.cues, ...spotAt(start.cues, e.clientX, e.clientY) });
     };
     const onUp = (e: MouseEvent) => {
       const start = dragStart.current;
       dragStart.current = null;
       if (!start || !dragged.current) return;
-      const { spot } = spotAt(start.cue, e.clientX, e.clientY);
+      const { spot } = spotAt(start.cues, e.clientX, e.clientY);
       setDrag(null);
-      if (spot) moveCue(start.cue, spot);
+      if (spot) moveCues(start.cues, spot);
       // The click that ends a drag doesn't select a cue.
       setTimeout(() => (dragged.current = false), 0);
     };
@@ -920,7 +971,7 @@ export default function App() {
       dragStart.current = null;
       setDrag(null);
     };
-  }, [canRestructure, listCues, moveCue]);
+  }, [canRestructure, listCues, moveCues]);
 
   const addCue = useCallback(
     async (kind: string) => {
@@ -944,12 +995,16 @@ export default function App() {
   );
 
   const deleteCue = useCallback(() => {
-    if (!inspected) return;
+    const sel = selectionRef.current;
+    if (!sel.length) return;
     void player
-      .deleteCue(inspected)
-      .then(edited)
+      .deleteCues(sel)
+      .then((view) => {
+        edited(view);
+        setPicked([]);
+      })
       .catch((e) => notify(`Not deleted: ${errorText(e)}`));
-  }, [inspected, edited, notify]);
+  }, [edited, notify]);
 
   // Cue lists: adding and deleting reopen the show (nothing running);
   // renaming doesn't, so it's allowed whenever editing is unlocked.
@@ -997,9 +1052,10 @@ export default function App() {
       .catch((e) => notify(`Not deleted: ${errorText(e)}`));
   }, [list, edited, notify]);
 
-  // Outside fields: Delete deletes the selected cue (undo brings it back),
-  // Alt+↑ ↓ move it, Ctrl+D duplicates it, Ctrl+G groups it, Ctrl+Shift+G
-  // ungroups it.
+  // Outside fields: Delete deletes the selected cues (undo brings them back),
+  // Alt+↑ ↓ move them, Ctrl+D duplicates them, Ctrl+G groups them,
+  // Ctrl+Shift+G ungroups the groups among them. Editing, Shift+↑ ↓ select
+  // more cues and Ctrl+A all the list's.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target;
@@ -1010,18 +1066,39 @@ export default function App() {
       const key = e.key.toLowerCase();
       const act = (f: () => void) => {
         e.preventDefault();
-        if (canRestructure && inspected) f();
+        if (canRestructure && selectionRef.current.length > 0) f();
       };
-      if (e.key === "Delete") act(deleteCue);
+      if (unlocked && list && e.shiftKey && !e.altKey && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+        e.preventDefault();
+        const order = list.cues.map((c) => c.id);
+        const i = inspected ? order.indexOf(inspected) : -1;
+        const to = order[Math.min(order.length - 1, Math.max(0, i + (e.key === "ArrowDown" ? 1 : -1)))];
+        if (to) pick(to, "range");
+      } else if (unlocked && list && ctrl && key === "a") {
+        e.preventDefault();
+        setPicked(list.cues.map((c) => c.id));
+      } else if (e.key === "Delete") act(deleteCue);
       else if (e.altKey && e.key === "ArrowUp") act(() => nudgeCue(true));
       else if (e.altKey && e.key === "ArrowDown") act(() => nudgeCue(false));
       else if (ctrl && key === "d") act(duplicateCue);
-      else if (ctrl && key === "g" && e.shiftKey) act(() => inspectedIsGroup && ungroupCue());
+      else if (ctrl && key === "g" && e.shiftKey) act(ungroupCue);
       else if (ctrl && key === "g") act(groupCue);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [canRestructure, inspected, inspectedIsGroup, deleteCue, nudgeCue, duplicateCue, groupCue, ungroupCue, settingUp]);
+  }, [
+    canRestructure,
+    unlocked,
+    list,
+    inspected,
+    pick,
+    deleteCue,
+    nudgeCue,
+    duplicateCue,
+    groupCue,
+    ungroupCue,
+    settingUp,
+  ]);
 
   return (
     <div className="app">
@@ -1105,6 +1182,7 @@ export default function App() {
               checked={unlocked}
               onSelect={() => {
                 if (!unlocked) setSelected(playhead);
+                setPicked([]);
                 setUnlocked(!unlocked);
               }}
               disabled={!show}
@@ -1132,34 +1210,42 @@ export default function App() {
               </MenuItem>
             ))}
             <MenuSeparator />
-            <MenuItem disabled={!canRestructure || !inspected} onSelect={() => nudgeCue(true)} shortcut="Alt+↑">
+            <MenuItem
+              disabled={!canRestructure || selection.length === 0}
+              onSelect={() => nudgeCue(true)}
+              shortcut="Alt+↑"
+            >
               Move up
             </MenuItem>
-            <MenuItem disabled={!canRestructure || !inspected} onSelect={() => nudgeCue(false)} shortcut="Alt+↓">
+            <MenuItem
+              disabled={!canRestructure || selection.length === 0}
+              onSelect={() => nudgeCue(false)}
+              shortcut="Alt+↓"
+            >
               Move down
             </MenuItem>
-            <MenuItem disabled={!canRestructure || !inspected} onSelect={duplicateCue} shortcut="Ctrl+D">
-              Duplicate cue
+            <MenuItem disabled={!canRestructure || selection.length === 0} onSelect={duplicateCue} shortcut="Ctrl+D">
+              {several ? `Duplicate ${selection.length} cues` : "Duplicate cue"}
             </MenuItem>
             <MenuItem
-              disabled={!canRestructure || !inspected}
+              disabled={!canRestructure || selection.length === 0}
               onSelect={groupCue}
               shortcut="Ctrl+G"
-              title="Put the selected cue in a new group"
+              title={several ? "Put the selected cues in one new group" : "Put the selected cue in a new group"}
             >
-              Group cue
+              {several ? `Group ${selection.length} cues` : "Group cue"}
             </MenuItem>
             <MenuItem
-              disabled={!canRestructure || !inspectedIsGroup}
+              disabled={!canRestructure || selectedGroups.length === 0}
               onSelect={ungroupCue}
               shortcut="Ctrl+Shift+G"
-              title="Replace the selected group with its cues"
+              title="Replace the selected groups with their cues"
             >
-              Ungroup
+              {selectedGroups.length > 1 ? `Ungroup ${selectedGroups.length} groups` : "Ungroup"}
             </MenuItem>
             <MenuSeparator />
-            <MenuItem disabled={!canRestructure || !inspected} onSelect={deleteCue} shortcut="Delete">
-              Delete cue
+            <MenuItem disabled={!canRestructure || selection.length === 0} onSelect={deleteCue} shortcut="Delete">
+              {several ? `Delete ${selection.length} cues` : "Delete cue"}
             </MenuItem>
             <MenuSeparator />
             <MenuItem disabled={!canRestructure} onSelect={addList} title="Add an empty cue list, last">
@@ -1459,7 +1545,10 @@ export default function App() {
                   key={l.id}
                   data-list={l.id}
                   className={l.id === list.id ? "tab active" : "tab"}
-                  onClick={() => setListId(l.id)}
+                  onClick={() => {
+                    if (l.id !== list.id) setPicked([]);
+                    setListId(l.id);
+                  }}
                   onDoubleClick={() => unlocked && setRenamingList(l.id)}
                   title={unlocked ? "Double-click to rename" : undefined}
                 >
@@ -1518,9 +1607,9 @@ export default function App() {
                       c.id === playhead ? "standby" : "",
                       run ? (run.paused ? "paused" : "running") : "",
                       c.armed ? "" : "disarmed",
-                      unlocked && c.id === inspected ? "inspected" : "",
+                      unlocked && selection.includes(c.id) ? "inspected" : "",
                       canRestructure ? "movable" : "",
-                      drag?.cue === c.id ? "dragging" : "",
+                      drag?.cues.includes(c.id) ? "dragging" : "",
                       drag?.over === c.id ? `drop-${drag.at}` : "",
                     ].join(" ");
                     const fraction = run && run.duration ? Math.min(1, Math.max(0, run.elapsed / run.duration)) : 0;
@@ -1532,13 +1621,24 @@ export default function App() {
                         data-group={c.kind === "group"}
                         ref={c.id === playhead ? (el) => el?.scrollIntoView({ block: "nearest" }) : undefined}
                         onMouseDown={(e) => {
-                          if (e.button === 0 && canRestructure) {
-                            dragStart.current = { cue: c.id, x: e.clientX, y: e.clientY };
+                          if (e.button === 0 && e.shiftKey) e.preventDefault(); // no text selected
+                          if (e.button === 0 && canRestructure && !e.shiftKey && !(e.ctrlKey || e.metaKey)) {
+                            // A selected cue drags the others selected along.
+                            const sel = selectionRef.current;
+                            const moving = sel.length > 1 && sel.includes(c.id) ? sel : [c.id];
+                            dragStart.current = { cues: moving, x: e.clientX, y: e.clientY };
                           }
                         }}
-                        onClick={() => {
+                        onClick={(e) => {
                           if (dragged.current) return;
+                          const ctrl = e.ctrlKey || e.metaKey;
+                          if (unlocked && (ctrl || e.shiftKey)) {
+                            pick(c.id, ctrl ? "toggle" : "range");
+                            return;
+                          }
                           setSelected(c.id);
+                          setPicked([]);
+                          anchor.current = c.id;
                           call(player.standby(list.id, c.id));
                         }}
                       >
@@ -1560,7 +1660,17 @@ export default function App() {
                 </tbody>
               </table>
             </section>
-            {detail && (
+            {several ? (
+              <section className="inspector selection" aria-label="Selection">
+                <header className="inspector-head">
+                  <strong>{selection.length} cues selected</strong>
+                </header>
+                <p className="muted">
+                  Delete, Move up and down (Alt+↑ ↓), Duplicate (Ctrl+D) and Group (Ctrl+G) act on them all;
+                  drag one of them to move them together. Click a cue to select just it.
+                </p>
+              </section>
+            ) : detail && (
               <Inspector
                 detail={detail}
                 locked={!unlocked}
