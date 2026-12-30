@@ -102,8 +102,8 @@ export function Splitter({
 export function Chevron({ side, open }: { side: "right" | "bottom"; open: boolean }) {
   const dir = side === "bottom" ? (open ? "down" : "up") : open ? "right" : "left";
   return (
-    <svg className={`chevron chevron-${dir}`} viewBox="0 0 12 12" width="12" height="12" aria-hidden="true">
-      <path d="M2.5 4.5 6 8l3.5-3.5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+    <svg className={`chevron chevron-${dir}`} viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+      <path d="M3.5 6 8 10.5 12.5 6" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   );
 }
@@ -129,10 +129,10 @@ export function PanelToggle({
       onMouseDown={(e) => e.preventDefault()} // keep focus off: Space stays GO
       onClick={onToggle}
       aria-expanded={open}
+      aria-label={open ? `Hide ${what}` : `Show ${what}`}
       title={open ? `Hide ${what}` : `Show ${what}`}
     >
       <Chevron side={side} open={open} />
-      <span>{open ? "Hide" : "Show"}</span>
     </button>
   );
 }

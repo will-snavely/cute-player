@@ -204,8 +204,8 @@ Open a show (or drop it on the window), and run it:
   played yet) are listed before the show starts.
 - **Panels:** the inspector under the cue list and Running & Log on the
   right keep the size you drag their edge to, whatever they show. The
-  **Hide** button at each panel's top left folds it to a strip, where
-  **Show** opens it again (the whole Running & Log strip is a button).
+  arrow button at each panel's top left folds it to a strip, where the
+  same button opens it again (the whole Running & Log strip is a button).
   The layout is remembered on this computer, not in the show.
 - **Device patch:** a show names the devices it was made for
   (`audio.devices`, each with the `name` its computer gave it); this computer

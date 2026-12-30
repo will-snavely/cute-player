@@ -1764,13 +1764,14 @@ export default function App() {
                 onMouseDown={(e) => e.preventDefault()} // keep focus off: Space stays GO
                 onClick={() => changeLayout({ sideOpen: true })}
                 aria-expanded={false}
+                aria-label="Show Running and Log"
                 title="Show Running and Log"
               >
                 <span className="panel-toggle as-label">
                   <Chevron side="right" open={false} />
                 </span>
                 <span className="strip-words">
-                  Show Running &amp; Log
+                  Running &amp; Log
                   {(status?.running ?? []).length > 0 ? ` · ${(status?.running ?? []).length} running` : ""}
                 </span>
               </button>

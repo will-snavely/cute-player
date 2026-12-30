@@ -478,14 +478,15 @@ code {
   white-space: nowrap;
 }
 
-/* The Hide/Show button: a button that looks like one, with words. */
+/* The Hide/Show button: a square button with a plain arrow. */
 .panel-toggle {
   display: inline-flex;
   align-items: center;
-  gap: 0.35rem;
+  justify-content: center;
   flex: 0 0 auto;
-  padding: 0.15rem 0.6rem 0.15rem 0.45rem;
-  font-size: 0.8rem;
+  width: 1.9rem;
+  height: 1.7rem;
+  padding: 0;
   color: var(--text);
   background: var(--panel-2);
   border: 1px solid var(--line);
@@ -495,9 +496,6 @@ code {
 .strip-side:hover .panel-toggle {
   border-color: var(--accent);
   color: var(--accent);
-}
-.panel-toggle.as-label {
-  padding: 0.3rem;
 }
 .chevron {
   display: block;
