@@ -113,7 +113,6 @@ export function tabsFor(d: CueDetail): [TabId, string][] {
 export function Inspector({
   detail,
   locked,
-  onUnlock,
   onEdit,
   onChangeFile,
   onProblem,
@@ -121,8 +120,8 @@ export function Inspector({
   targets,
 }: {
   detail: CueDetail;
+  /** The Edit lock is on: fields show, but can't be changed. */
   locked: boolean;
-  onUnlock: () => void;
   onEdit: (edit: EditRequest) => Promise<boolean>;
   /** Choose another file for a media cue; none while it can't be (the show runs). */
   onChangeFile?: () => void;
@@ -143,16 +142,6 @@ export function Inspector({
         <strong>{title}</strong>
         <span className="muted">{detail.kind}</span>
         {detail.target && <span className="muted">→ {targetLabel(detail.target)}</span>}
-        <div className="spacer" />
-        {locked ? (
-          <button className="quiet" onClick={onUnlock} title="Allow editing cues (Edit → Unlock editing)">
-            🔒 Locked: unlock to edit
-          </button>
-        ) : (
-          <span className="editing-badge" title="Edits apply from each cue's next start">
-            Editing
-          </span>
-        )}
       </header>
 
       <div className="inspector-tabs" role="tablist" aria-label="Inspector tabs">

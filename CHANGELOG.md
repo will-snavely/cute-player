@@ -9,6 +9,23 @@ a release turns that section into its version's notes (see RELEASING.md).
 
 ## [Unreleased]
 
+### Added
+- Resize the inspector and Running & Log by dragging their edges, and fold
+  either to a strip. The layout is remembered on this computer.
+
+### Changed
+- The inspector keeps one height, whatever cue it shows (or none), so the
+  cue list no longer jumps; its header and tabs stay put while the fields
+  scroll.
+- The Edit lock is one button in the inspector's bar that locks as well as
+  unlocks (Locked / Editing), always in the same place; the Edit menu item
+  reads Unlock editing or Lock editing to match.
+
+### Fixed
+- After the last cue, the GO button showed the first cue as standing by
+  while GO did nothing. It now says end of list; ↓ (or clicking a cue)
+  stands a cue by again, and ↑ steps back to the last cue.
+
 ## [0.3.0] - 2026-12-30
 
 ### Added

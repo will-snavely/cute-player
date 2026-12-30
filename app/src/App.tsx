@@ -28,6 +28,7 @@ import { DisplayPatchDialog } from "./DisplayPatchDialog";
 import { Inspector } from "./Inspector";
 import { Levels } from "./Levels";
 import { Menu, MenuBar, MenuItem, MenuNote, MenuSeparator } from "./Menu";
+import { Chevron, LockToggle, MIN_BOTTOM, MIN_SIDE, PanelToggle, Splitter, useLayout } from "./Panels";
 import { PatchDialog } from "./PatchDialog";
 import { ShowSetupDialog } from "./ShowSetupDialog";
 
@@ -172,6 +173,9 @@ export default function App() {
   const [notices, setNotices] = useState<Notice[]>([]);
   const [log, setLog] = useState<string[]>([]);
   const [showWarnings, setShowWarnings] = useState(true);
+  const [layout, changeLayout] = useLayout();
+  const bottomRef = useRef<HTMLDivElement>(null);
+  const sideRef = useRef<HTMLElement>(null);
   const [missing, setMissing] = useState<{ path: string; error: Extract<OpenError, { kind: "missing_media" }> } | null>(
     null,
   );
@@ -676,7 +680,11 @@ export default function App() {
 
   const list = show?.lists.find((l) => l.id === listId) ?? show?.lists[0] ?? null;
   const warnings = show ? [...show.warnings, ...show.display_warnings] : [];
-  const playhead = list ? (status?.playheads.find(([l]) => l === list.id)?.[1] ?? list.cues[0]?.id ?? null) : null;
+  // The engine's playhead for the list shown: null once GO has passed its last
+  // cue (end of list, nothing to GO). Only a list it hasn't reported on yet
+  // (just opened) shows its first cue meanwhile.
+  const reported = list ? status?.playheads.find(([l]) => l === list.id) : undefined;
+  const playhead = list ? (reported ? reported[1] : (list.cues[0]?.id ?? null)) : null;
   const running = new Map<string, Run>((status?.running ?? []).map((r) => [r.cue, r]));
   const call = useCallback((p: Promise<void>) => void p.catch((e) => notify(errorText(e))), [notify]);
   const anythingRunning = (status?.running.length ?? 0) > 0;
@@ -688,7 +696,8 @@ export default function App() {
     (by: number) => {
       if (!list || list.cues.length === 0) return;
       const i = list.cues.findIndex((c) => c.id === playhead);
-      const next = i < 0 ? 0 : Math.min(list.cues.length - 1, Math.max(0, i + by));
+      // From the end of the list, ↓ starts again at the top and ↑ steps back to the last cue.
+      const next = i < 0 ? (by > 0 ? 0 : list.cues.length - 1) : Math.min(list.cues.length - 1, Math.max(0, i + by));
       setSelected(list.cues[next].id);
       setPicked([]);
       anchor.current = list.cues[next].id;
@@ -770,6 +779,16 @@ export default function App() {
   const several = selection.length > 1;
   const selectionRef = useRef(selection);
   selectionRef.current = selection;
+
+  /** The Edit lock, from the menu or the inspector's bar. */
+  const toggleLock = () => {
+    if (unlocked) {
+      // A field being typed in keeps what's typed: leaving it commits it.
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    } else setSelected(playhead);
+    setPicked([]);
+    setUnlocked(!unlocked);
+  };
   /** Select more cues: Ctrl-click adds a cue or takes it out; Shift-click (and
    * Shift+↑ ↓) selects the cues from the anchor to it. The cue reached is inspected. */
   const pick = useCallback(
@@ -1179,16 +1198,11 @@ export default function App() {
             </MenuItem>
             <MenuSeparator />
             <MenuItem
-              checked={unlocked}
-              onSelect={() => {
-                if (!unlocked) setSelected(playhead);
-                setPicked([]);
-                setUnlocked(!unlocked);
-              }}
+              onSelect={toggleLock}
               disabled={!show}
               title="Allow editing cues in the inspector; lock it again for the show"
             >
-              Unlock editing
+              {unlocked ? "Lock editing" : "Unlock editing"}
             </MenuItem>
             <MenuNote>Running cues play on as they started; an edit applies from a cue's next start.</MenuNote>
             <MenuSeparator />
@@ -1660,35 +1674,82 @@ export default function App() {
                 </tbody>
               </table>
             </section>
-            {several ? (
-              <section className="inspector selection" aria-label="Selection">
-                <header className="inspector-head">
-                  <strong>{selection.length} cues selected</strong>
-                </header>
-                <p className="muted">
-                  Delete, Move up and down (Alt+↑ ↓), Duplicate (Ctrl+D) and Group (Ctrl+G) act on them all;
-                  drag one of them to move them together. Click a cue to select just it.
-                </p>
-              </section>
-            ) : detail && (
-              <Inspector
-                detail={detail}
-                locked={!unlocked}
-                onUnlock={() => {
-                  setSelected(inspected);
-                  setUnlocked(true);
-                }}
-                onEdit={editCue}
-                onChangeFile={canRestructure ? () => void changeFile() : undefined}
-                onProblem={notify}
-                targetLabel={(id) => label(cues.get(id), id)}
-                targets={targets}
+            {layout.bottomOpen && (
+              <Splitter
+                direction="column"
+                panel={bottomRef}
+                min={MIN_BOTTOM}
+                onSize={(px) => changeLayout({ bottomHeight: px })}
               />
             )}
+            {/* A height of its own, whatever it holds: the cue list never jumps. Folded, its bar stays. */}
+            <div
+              className={layout.bottomOpen ? "bottom" : "bottom folded"}
+              ref={bottomRef}
+              style={layout.bottomOpen ? { height: layout.bottomHeight } : undefined}
+            >
+              <div className="panel-bar">
+                <PanelToggle
+                  open={layout.bottomOpen}
+                  side="bottom"
+                  what="the inspector"
+                  onToggle={() => changeLayout({ bottomOpen: !layout.bottomOpen })}
+                />
+                <h2>Inspector</h2>
+                {!layout.bottomOpen && (
+                  <span className="muted panel-summary">
+                    {several
+                      ? `${selection.length} cues selected`
+                      : detail
+                        ? label(cues.get(detail.id), detail.id)
+                        : "No cue selected"}
+                  </span>
+                )}
+                <div className="spacer" />
+                <LockToggle unlocked={unlocked} onToggle={toggleLock} />
+              </div>
+              {layout.bottomOpen &&
+                (several ? (
+                  <section className="inspector selection" aria-label="Selection">
+                    <header className="inspector-head">
+                      <strong>{selection.length} cues selected</strong>
+                    </header>
+                    <p className="muted">
+                      Delete, Move up and down (Alt+↑ ↓), Duplicate (Ctrl+D) and Group (Ctrl+G) act on them all;
+                      drag one of them to move them together. Click a cue to select just it.
+                    </p>
+                  </section>
+                ) : detail ? (
+                  <Inspector
+                    detail={detail}
+                    locked={!unlocked}
+                    onEdit={editCue}
+                    onChangeFile={canRestructure ? () => void changeFile() : undefined}
+                    onProblem={notify}
+                    targetLabel={(id) => label(cues.get(id), id)}
+                    targets={targets}
+                  />
+                ) : (
+                  <section className="inspector no-cue" aria-label="Inspector">
+                    <p className="muted">No cue selected.</p>
+                  </section>
+                ))}
+            </div>
             </div>
 
-            <aside className="side">
-              <h2>Running</h2>
+            {layout.sideOpen ? (
+            <>
+            <Splitter direction="row" panel={sideRef} min={MIN_SIDE} onSize={(px) => changeLayout({ sideWidth: px })} />
+            <aside className="side" ref={sideRef} style={{ width: layout.sideWidth }}>
+              <div className="panel-bar">
+                <PanelToggle
+                  open
+                  side="right"
+                  what="Running and Log"
+                  onToggle={() => changeLayout({ sideOpen: false })}
+                />
+                <h2>Running</h2>
+              </div>
               {(status?.running ?? []).length === 0 && <p className="muted">Nothing running.</p>}
               {(status?.running ?? []).map((r) => (
                 <RunCard
@@ -1703,6 +1764,26 @@ export default function App() {
               <h2>Log</h2>
               <pre className="log">{log.slice().reverse().join("\n")}</pre>
             </aside>
+            </>
+            ) : (
+              /* Folded: the whole strip is the Show button, its chevron where Hide was. */
+              <button
+                className="strip-side"
+                onMouseDown={(e) => e.preventDefault()} // keep focus off: Space stays GO
+                onClick={() => changeLayout({ sideOpen: true })}
+                aria-expanded={false}
+                aria-label="Show Running and Log"
+                title="Show Running and Log"
+              >
+                <span className="panel-toggle as-label">
+                  <Chevron side="right" open={false} />
+                </span>
+                <span className="strip-words">
+                  Running &amp; Log
+                  {(status?.running ?? []).length > 0 ? ` · ${(status?.running ?? []).length} running` : ""}
+                </span>
+              </button>
+            )}
           </div>
         </main>
       )}
