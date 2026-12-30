@@ -14,6 +14,8 @@ a release turns that section into its version's notes (see RELEASING.md).
   double-click to rename (the list tabs now always show), or the Cue menu.
   Deleting a list takes its cues (undo brings them back); the last list,
   or one whose cues others point at, isn't deleted.
+- **Show → New show…** makes a blank show (one empty cue list, titled
+  after the file) and opens it with editing unlocked, ready to add cues.
 
 ### Changed
 - Long sounds (over 30 seconds) stream from disk as they play instead of

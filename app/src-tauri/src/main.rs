@@ -207,6 +207,13 @@ fn change_file(control: State<'_, Control>, cue: String, file: String) -> Result
     ask_edit(&control, control::Change::File { cue, file })
 }
 
+/// Write a new blank show at `path` (as picked in the save dialog), to be
+/// opened next with `open_show`.
+#[tauri::command(async)]
+fn new_show(path: String) -> Result<(), String> {
+    cute_engine::showfile::create(std::path::Path::new(&path))
+}
+
 /// Add an empty cue list, last (the view's `added_list`). Not while cues run.
 #[tauri::command(async)]
 fn add_list(control: State<'_, Control>) -> Result<EditView, String> {
@@ -483,6 +490,7 @@ fn main() {
             ungroup_cue,
             duplicate_cue,
             change_file,
+            new_show,
             add_list,
             rename_list,
             delete_list,

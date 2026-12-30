@@ -467,6 +467,8 @@ export const player = {
     invoke<EditView>("add_cue", { list, after, kind, file }),
   /** Delete a cue (a group with its cues); refused while others point at it, or while cues run. */
   deleteCue: (cue: string) => invoke<EditView>("delete_cue", { cue }),
+  /** Write a new blank show at path (titled after the file), to open next. */
+  newShow: (path: string) => invoke<void>("new_show", { path }),
   /** Add an empty cue list, last, named "List N" (the view's added_list). Not while cues run. */
   addList: () => invoke<EditView>("add_list"),
   /** Name a cue list (blank: no name). */

@@ -286,6 +286,11 @@ Open a show (or drop it on the window), and run it:
   and redone (also after changing the device patch), and a dot by the show's
   title marks unsaved ones; opening another show, reloading, closing or
   quitting asks to save them first.
+- **New show:** **Show → New show…** (or the button on the start screen)
+  asks where to save it, writes a blank show (one empty cue list "Main",
+  titled after the file) and opens it with editing unlocked, ready for
+  cues. Its sounds play on this computer's default output until outputs
+  are added in Show setup.
 - **Show setup** (Edit → Show setup…) edits the show's own settings, behind
   the same lock: its title and media folder, its **audio outputs** (id,
   name, channels as a count or names) and **audio devices** (id, the

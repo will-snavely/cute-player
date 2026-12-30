@@ -339,11 +339,12 @@ export default function App() {
 
   /**
    * Open a show. `folder`: the media folder to use; undefined means the one
-   * last used with this show, if any.
+   * last used with this show, if any. `settled`: unsaved edits were already
+   * dealt with. Whether the show opened.
    */
   const load = useCallback(
-    async (path: string, folder?: string | null) => {
-      if (!(await settleEdits())) return;
+    async (path: string, folder?: string | null, settled = false): Promise<boolean> => {
+      if (!settled && !(await settleEdits())) return false;
       const remembered = mediaFolders()[path] ?? null;
       const media = folder === undefined ? remembered : folder;
       setOpening(path);
@@ -418,10 +419,12 @@ export default function App() {
             else setDisplayPatching(displays);
           }
         }
+        return true;
       } catch (e) {
         const err = e as OpenError;
         if (err && typeof err === "object" && err.kind === "missing_media") setMissing({ path, error: err });
         else notify(errorText(e));
+        return false;
       } finally {
         setOpening(null);
       }
@@ -626,6 +629,26 @@ export default function App() {
     });
     if (typeof path === "string") await load(path);
   }, [load]);
+
+  // A new blank show (one empty list "Main", titled after the file), opened
+  // with editing unlocked.
+  const newShow = useCallback(async () => {
+    if (!(await settleEdits())) return;
+    let path = await saveDialog({
+      title: "New show",
+      defaultPath: "New show.yaml",
+      filters: [{ name: "cute show", extensions: ["yaml", "yml", "json"] }],
+    });
+    if (typeof path !== "string") return;
+    if (!/\.(ya?ml|json)$/i.test(path)) path += ".yaml";
+    try {
+      await player.newShow(path);
+    } catch (e) {
+      notify(`The new show wasn't made: ${errorText(e)}`);
+      return;
+    }
+    if (await load(path, null, true)) setUnlocked(true);
+  }, [load, notify, settleEdits]);
 
   // A show named on the command line. (Strict mode runs effects twice in dev: once is enough.)
   const askedInitial = useRef(false);
@@ -1008,6 +1031,9 @@ export default function App() {
         </h1>
         <MenuBar>
           <Menu name="Show">
+            <MenuItem onSelect={() => void newShow()} disabled={opening !== null}>
+              New show…
+            </MenuItem>
             <MenuItem onSelect={() => void chooseFile()} disabled={opening !== null} shortcut="Ctrl+O">
               Open show…
             </MenuItem>
@@ -1381,9 +1407,12 @@ export default function App() {
         <main className="empty">
           <img src="./logo-64.png" alt="" width={64} height={64} />
           <p>Open a cute show (.yaml, .yml or .json), or drop one on this window.</p>
-          <button className="primary" onClick={chooseFile}>
-            Open show…
-          </button>
+          <div className="empty-actions">
+            <button className="primary" onClick={chooseFile}>
+              Open show…
+            </button>
+            <button onClick={() => void newShow()}>New show…</button>
+          </div>
         </main>
       )}
 

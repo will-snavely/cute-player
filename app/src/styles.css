@@ -266,6 +266,10 @@ code {
   justify-content: center;
   gap: 0.5rem;
 }
+.empty-actions {
+  display: flex;
+  gap: 0.5rem;
+}
 
 .stage {
   flex: 1;
