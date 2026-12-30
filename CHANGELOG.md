@@ -17,6 +17,10 @@ a release turns that section into its version's notes (see RELEASING.md).
   dragging their edges; remembered on this computer.
 - Running and the Log scroll apart, with a handle between them; the Log
   folds, and its Clear button empties it.
+- Edit in the cue list (unlocked): double-click a cue's number, name, pre-
+  or post-wait, or a wait's or fade's length to type it; the Continue cell
+  is a menu. On one of several selected cues, a wait, length or continue
+  mode changes them all, as one undo.
 
 ### Changed
 - The inspector keeps one height, whatever cue it shows (or none), so the

@@ -55,6 +55,8 @@ export type Level = number | "-inf";
 export type EditRequest =
   /** Set a field (`path` into the cue: ["pre_wait"], ["fade", "duration"]...); null removes it. */
   | { kind: "field"; cue: string; path: string[]; value: unknown }
+  /** The same field on several cues at once (one undo). */
+  | { kind: "field_all"; cues: string[]; path: string[]; value: unknown }
   /** Set one of a cue's sends; null removes it. `matrix`: output channel -> [file channel, level][]. */
   | { kind: "send"; cue: string; output: string; send: Send | null }
   /** Set all of a cue's sends, in order (one undo); [] plays it to the show's first output. */

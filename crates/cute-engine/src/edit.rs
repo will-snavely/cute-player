@@ -24,6 +24,12 @@ pub enum Edit {
         path: Vec<String>,
         value: Option<Value>,
     },
+    /// Set the same field of several cues, as `Field` does one (one undo).
+    FieldAll {
+        cues: Vec<String>,
+        path: Vec<String>,
+        value: Option<Value>,
+    },
     /// Set one of a cue's sends (written as just a level when it has no
     /// matrix). None removes it; with its last send gone, `outputs` goes
     /// too, and the cue plays to the show's first output again.
@@ -362,28 +368,47 @@ impl Document {
     }
 }
 
+/// Set (None: remove) a field of a cue: what `Edit::Field` does.
+fn set_field(
+    doc: &mut Value,
+    show: &Show,
+    cue: &str,
+    path: &[String],
+    value: Option<&Value>,
+) -> Result<()> {
+    if path.is_empty() {
+        return Err(EditError("which field?".into()));
+    }
+    if FIXED.contains(&path[0].as_str()) {
+        return Err(EditError(format!(
+            "a cue's {} can't be changed here",
+            path[0]
+        )));
+    }
+    let map = cue_mapping(doc, show, cue)?;
+    match value {
+        Some(v) => set_in(map, path, v.clone(), cue),
+        None => {
+            remove_in(map, path);
+            Ok(())
+        }
+    }
+}
+
 /// Make an edit to a show's document; `show` is the show loaded from it
 /// (to find cues by id). Doesn't check that the result loads.
 pub fn apply(doc: &mut Value, show: &Show, edit: &Edit) -> Result<()> {
     match edit {
-        Edit::Field { cue, path, value } => {
-            if path.is_empty() {
-                return Err(EditError("which field?".into()));
+        Edit::Field { cue, path, value } => set_field(doc, show, cue, path, value.as_ref()),
+        Edit::FieldAll { cues, path, value } => {
+            if cues.is_empty() {
+                return Err(EditError("which cues?".into()));
             }
-            if FIXED.contains(&path[0].as_str()) {
-                return Err(EditError(format!(
-                    "a cue's {} can't be changed here",
-                    path[0]
-                )));
+            // A field moves no cue, so each is found where the show has it.
+            for cue in cues {
+                set_field(doc, show, cue, path, value.as_ref())?;
             }
-            let map = cue_mapping(doc, show, cue)?;
-            match value {
-                Some(v) => set_in(map, path, v.clone(), cue),
-                None => {
-                    remove_in(map, path);
-                    Ok(())
-                }
-            }
+            Ok(())
         }
         Edit::Sends { cue, sends } => {
             for (output, _) in sends {
@@ -1336,7 +1361,7 @@ pub(crate) fn remove_in(map: &mut Mapping, path: &[String]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::show::CueKind;
+    use crate::show::{ContinueMode, CueKind};
 
     const SHOW: &str = "cute: 1
 title: Edits
@@ -1865,6 +1890,43 @@ cue_lists: [{id: main, cues: [
             sends: vec![],
         };
         assert!(d.apply(&not_sound).unwrap_err().0.contains("has no sound"));
+    }
+
+    #[test]
+    fn a_field_is_set_on_several_cues_at_once() {
+        let mut d = doc();
+        let both = |value: Option<Value>| Edit::FieldAll {
+            cues: vec!["a".into(), "f".into()],
+            path: vec!["continue".into()],
+            value,
+        };
+        let mode = |show: &Show, cue: &str| show.find(cue).unwrap().continue_mode;
+        d.apply(&both(Some("auto_follow".into()))).unwrap();
+        assert_eq!(mode(d.show(), "a"), ContinueMode::AutoFollow);
+        assert_eq!(mode(d.show(), "f"), ContinueMode::AutoFollow);
+        // One undo takes back both.
+        d.undo().unwrap();
+        assert_eq!(mode(d.show(), "a"), ContinueMode::None);
+        assert_eq!(mode(d.show(), "f"), ContinueMode::None);
+        assert!(!d.changed());
+        // One cue that can't take it: none of them changes.
+        let err = d
+            .apply(&Edit::FieldAll {
+                cues: vec!["a".into(), "nope".into()],
+                path: vec!["pre_wait".into()],
+                value: Some(number_value(2.0)),
+            })
+            .unwrap_err();
+        assert!(err.0.contains("no cue \"nope\""), "{err}");
+        assert!(!d.changed(), "nothing changed");
+        let err = d
+            .apply(&Edit::FieldAll {
+                cues: vec![],
+                path: vec!["pre_wait".into()],
+                value: None,
+            })
+            .unwrap_err();
+        assert_eq!(err.0, "which cues?");
     }
 
     #[test]

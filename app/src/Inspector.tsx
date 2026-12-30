@@ -20,14 +20,14 @@ export function levelText(level: Level): string {
 }
 
 /** A duration as typed: seconds, or text the show file reads ("500ms", "1:23.5"); "" removes it. */
-function durationValue(text: string): number | string | null {
+export function durationValue(text: string): number | string | null {
   const t = text.trim();
   if (t === "") return null;
   const n = Number(t);
   return Number.isFinite(n) ? n : t;
 }
 
-function secondsText(s: number): string {
+export function secondsText(s: number): string {
   return s ? String(Math.round(s * 1000) / 1000) : "";
 }
 

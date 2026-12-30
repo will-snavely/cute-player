@@ -24,7 +24,8 @@ import {
   type Spot,
   type Status,
 } from "./api";
-import { ColumnHandle, ColumnsMenu, MARK_WIDTH, useColumns } from "./Columns";
+import { CellEditor, ContinueSelect, cellField, editableColumn, sharedColumn } from "./CueCells";
+import { ColumnHandle, ColumnsMenu, MARK_WIDTH, useColumns, type ColumnId } from "./Columns";
 import { DisplayPatchDialog } from "./DisplayPatchDialog";
 import { Inspector } from "./Inspector";
 import { Levels } from "./Levels";
@@ -855,6 +856,39 @@ export default function App() {
         }),
     [edited, notify],
   );
+
+  // A cell of the cue list being typed in (double-clicked, unlocked).
+  const [editingCell, setEditingCell] = useState<{ cue: string; col: ColumnId } | null>(null);
+  useEffect(() => setEditingCell(null), [unlocked, listId]);
+  // A plain click on one of several selected cues waits a moment: a double-click
+  // there edits them all, so it mustn't take the others out first.
+  const clickTimer = useRef<number | null>(null);
+  const cancelClick = () => {
+    if (clickTimer.current !== null) window.clearTimeout(clickTimer.current);
+    clickTimer.current = null;
+  };
+  /** Change a field from a cell: a selected cue's change goes to all selected
+   * (one undo), unless it's a number or a name; a length only to waits and fades. */
+  const editCell = (c: CueRow, col: ColumnId, path: string[], value: unknown) => {
+    const sel = selectionRef.current;
+    let targets = sharedColumn(col) && sel.length > 1 && sel.includes(c.id) ? sel : [c.id];
+    if (col === "length") targets = targets.filter((id) => ["wait", "fade"].includes(cues.get(id)?.kind ?? ""));
+    if (targets.length === 0) return;
+    void editCue(
+      targets.length > 1
+        ? { kind: "field_all", cues: targets, path, value }
+        : { kind: "field", cue: targets[0], path, value },
+    );
+  };
+  /** Tab from a cell: the next one that edits, along the row then down the list. */
+  const tabCell = (from: { cue: string; col: ColumnId }, back: boolean) => {
+    if (!list) return setEditingCell(null);
+    const spots: { cue: string; col: ColumnId }[] = [];
+    for (const c of list.cues)
+      for (const col of columns.shown) if (editableColumn(col.id, c)) spots.push({ cue: c.id, col: col.id });
+    const at = spots.findIndex((s) => s.cue === from.cue && s.col === from.col);
+    setEditingCell(spots[at + (back ? -1 : 1)] ?? null);
+  };
 
   const keepLevels = useCallback(
     (cue: string) =>
@@ -1716,19 +1750,58 @@ export default function App() {
                         }}
                         onClick={(e) => {
                           if (dragged.current) return;
+                          // The second click of a double-click: that's for the cell.
+                          if (e.detail >= 2) return;
+                          cancelClick();
                           const ctrl = e.ctrlKey || e.metaKey;
                           if (unlocked && (ctrl || e.shiftKey)) {
                             pick(c.id, ctrl ? "toggle" : "range");
                             return;
                           }
-                          setSelected(c.id);
-                          setPicked([]);
-                          anchor.current = c.id;
-                          call(player.standby(list.id, c.id));
+                          const choose = () => {
+                            clickTimer.current = null;
+                            setSelected(c.id);
+                            setPicked([]);
+                            anchor.current = c.id;
+                            call(player.standby(list.id, c.id));
+                          };
+                          const sel = selectionRef.current;
+                          if (unlocked && sel.length > 1 && sel.includes(c.id))
+                            clickTimer.current = window.setTimeout(choose, 300);
+                          else choose();
+                        }}
+                        onDoubleClick={(e) => {
+                          if (!unlocked) return;
+                          const col = (e.target as HTMLElement).closest("td")?.dataset.col as ColumnId | undefined;
+                          if (!col || !editableColumn(col, c)) return;
+                          cancelClick();
+                          window.getSelection()?.removeAllRanges();
+                          setEditingCell({ cue: c.id, col });
                         }}
                       >
                         <td className="mark">{c.id === playhead ? "▶" : run ? (run.paused ? "❚❚" : "●") : ""}</td>
                         {columns.shown.map((col) => {
+                          if (editingCell && editingCell.cue === c.id && editingCell.col === col.id) {
+                            const field = cellField(col.id, c);
+                            const here = editingCell;
+                            return (
+                              <td
+                                key={col.id}
+                                data-col={col.id}
+                                className="editing"
+                                style={col.id === "name" ? { paddingLeft: `${0.5 + c.depth * 1.25}rem` } : undefined}
+                              >
+                                <CellEditor
+                                  text={field.text}
+                                  label={col.id === "number" ? "Number" : col.label}
+                                  numeric={!["number", "name"].includes(col.id)}
+                                  onCommit={(t) => editCell(c, col.id, field.path, field.value(t))}
+                                  onClose={() => setEditingCell((now) => (now === here ? null : now))}
+                                  onTab={(back) => tabCell(here, back)}
+                                />
+                              </td>
+                            );
+                          }
                           switch (col.id) {
                             case "number":
                               return (
@@ -1778,7 +1851,14 @@ export default function App() {
                             case "continue":
                               return (
                                 <td key={col.id} data-col={col.id} className="muted">
-                                  {CONTINUE[c.continue]}
+                                  {unlocked ? (
+                                    <ContinueSelect
+                                      value={c.continue}
+                                      onChange={(v) => editCell(c, "continue", ["continue"], v === "none" ? null : v)}
+                                    />
+                                  ) : (
+                                    CONTINUE[c.continue]
+                                  )}
                                 </td>
                               );
                           }

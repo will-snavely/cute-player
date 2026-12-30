@@ -34,6 +34,8 @@ const GROUPS: { title: string; note?: string; keys: [string, string][] }[] = [
       ["Ctrl+Shift+G", "Ungroup"],
       ["Delete", "Delete the selected cues"],
       ["Double-click a list's tab", "Rename the list"],
+      ["Double-click a cell", "Type a cue's number, name, waits or length there"],
+      ["Tab  Shift+Tab", "In a cell: keep what's typed and go to the next (or last) cell"],
       ["Enter", "In a field: keep what's typed (leaving the field does too)"],
     ],
   },
