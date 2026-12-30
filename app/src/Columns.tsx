@@ -77,9 +77,23 @@ export function useColumns() {
   return { cols, shown, widthOf, minWidth, toggle, resize, reset };
 }
 
-/** The handle on a header's right edge: drag to size the column. */
-export function ColumnHandle({ width, onSize }: { width: number; onSize: (px: number) => void }) {
-  const start = useRef<{ x: number; width: number } | null>(null);
+/**
+ * The handle on a header's right edge: drag to move that edge. On a sized
+ * column it sizes that column (Name, which takes the rest, gives or takes the
+ * difference). On Name (`boundary`) it moves the line between Name and the
+ * column after it: `width` is that column's, which shrinks as Name grows,
+ * and Name stops at its least.
+ */
+export function ColumnHandle({
+  width,
+  onSize,
+  boundary = false,
+}: {
+  width: number;
+  onSize: (px: number) => void;
+  boundary?: boolean;
+}) {
+  const start = useRef<{ x: number; width: number; max: number } | null>(null);
   const [active, setActive] = useState(false);
   return (
     <span
@@ -91,13 +105,19 @@ export function ColumnHandle({ width, onSize }: { width: number; onSize: (px: nu
         if (e.button !== 0) return;
         e.preventDefault();
         e.stopPropagation();
-        start.current = { x: e.clientX, width };
+        // On Name, the next column can grow only by what Name has above its least.
+        const name = e.currentTarget.parentElement?.getBoundingClientRect().width ?? NAME_MIN;
+        const max = boundary ? width + Math.max(0, name - NAME_MIN) : Infinity;
+        start.current = { x: e.clientX, width, max };
         e.currentTarget.setPointerCapture(e.pointerId);
         setActive(true);
       }}
       onPointerMove={(e) => {
         const s = start.current;
-        if (s) onSize(Math.round(Math.max(MIN_WIDTH, s.width + e.clientX - s.x)));
+        if (!s) return;
+        const moved = e.clientX - s.x;
+        const next = boundary ? s.width - moved : s.width + moved;
+        onSize(Math.round(Math.min(s.max, Math.max(MIN_WIDTH, next))));
       }}
       onPointerUp={(e) => {
         start.current = null;

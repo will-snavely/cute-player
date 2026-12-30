@@ -1667,14 +1667,22 @@ export default function App() {
                 >
                   <tr>
                     <th className="mark" />
-                    {columns.shown.map((col) => (
-                      <th key={col.id} className={col.num ? "num" : undefined} data-col={col.id}>
-                        {col.label}
-                        {col.width ? (
-                          <ColumnHandle width={columns.widthOf(col)} onSize={(px) => columns.resize(col.id, px)} />
-                        ) : null}
-                      </th>
-                    ))}
+                    {columns.shown.map((col, i) => {
+                      // Name's edge moves the line to the next column: it sizes that one.
+                      const sized = col.width ? col : columns.shown[i + 1];
+                      return (
+                        <th key={col.id} className={col.num ? "num" : undefined} data-col={col.id}>
+                          {col.label}
+                          {sized ? (
+                            <ColumnHandle
+                              width={columns.widthOf(sized)}
+                              onSize={(px) => columns.resize(sized.id, px)}
+                              boundary={sized !== col}
+                            />
+                          ) : null}
+                        </th>
+                      );
+                    })}
                   </tr>
                 </thead>
                 <tbody>
