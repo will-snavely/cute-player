@@ -444,14 +444,17 @@ export function errorText(e: unknown): string {
 
 export const player = {
   /** `patch`: the one saved for this show, if any; else the show's device names are
-   * matched, or `fallbackDevice` plays. `displayPatch`: likewise for its video displays. */
+   * matched, or `fallbackDevice` plays. `displayPatch`: likewise for its video displays.
+   * `streamOver`: sounds longer than this many seconds stream from disk (null: none do). */
   open: (
     path: string,
     mediaFolder: string | null,
     patch: Patch | null,
     fallbackDevice: string | null,
     displayPatch: DisplayPatch | null,
-  ) => invoke<ShowView>("open_show", { path, mediaFolder, patch, fallbackDevice, displayPatch }),
+    streamOver: number | null,
+  ) =>
+    invoke<ShowView>("open_show", { path, mediaFolder, patch, fallbackDevice, displayPatch, streamOver }),
   setPatch: (patch: Patch) => invoke<ShowView>("set_patch", { patch }),
   /** Running cues play on as they started; an edit applies from a cue's next start. */
   edit: (edit: EditRequest) => invoke<EditView>("edit_cue", { edit }),

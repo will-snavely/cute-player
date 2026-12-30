@@ -9,6 +9,14 @@ a release turns that section into its version's notes (see RELEASING.md).
 
 ## [Unreleased]
 
+### Changed
+- Long sounds (over 30 seconds) stream from disk as they play instead of
+  being decoded into memory whole: shows with long music or show tracks
+  load faster and use far less memory. Their first seconds are still in
+  memory, so a GO starts at once. Rendering still decodes everything.
+  The limit can be changed on each computer: Audio ▸ Stream sounds longer
+  than (10 s to 5 min, or never), or `cute-player run --stream-over`.
+
 ## [0.2.0] - 2026-12-29
 
 ### Added

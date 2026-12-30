@@ -11,7 +11,7 @@ use crate::video::{self, Shared};
 use cute_audio::output::{self, Output};
 use cute_audio::patch::{self, Follower};
 use cute_audio::{
-    LoadedMedia, MediaFiles, SlotRoute, engine_for, load_media, load_more_media, show_time,
+    LoadedMedia, Loading, MediaFiles, SlotRoute, engine_for, load_more_media, show_time,
 };
 use cute_engine::Runner;
 pub use cute_engine::edit::Spot;
@@ -142,6 +142,8 @@ struct Source {
     media: LoadedMedia,
     path: PathBuf,
     media_folder: Option<PathBuf>,
+    /// How its sounds were loaded (and are again, after an edit).
+    loading: Loading,
 }
 
 /// The show's file and the document read from it, with its edits.
@@ -257,8 +259,14 @@ impl Loaded {
     }
 }
 
-/// Read a show and load its media, looking in `media_folder` first.
-pub fn load(path: &Path, media_folder: Option<PathBuf>) -> Result<Loaded, OpenError> {
+/// Read a show and load its media, looking in `media_folder` first;
+/// sounds longer than `stream_over` seconds stream (never, if None).
+pub fn load(
+    path: &Path,
+    media_folder: Option<PathBuf>,
+    stream_over: Option<f64>,
+) -> Result<Loaded, OpenError> {
+    let loading = Loading::Stream(stream_over.unwrap_or(f64::INFINITY));
     let (file, doc) = ShowFile::read(path)?;
     let show = doc.show().clone();
     if show.cue_lists.is_empty() {
@@ -297,13 +305,15 @@ pub fn load(path: &Path, media_folder: Option<PathBuf>) -> Result<Loaded, OpenEr
             folder: media_folder.map(|f| f.display().to_string()),
         });
     }
-    let media = load_media(&show, &files).map_err(|errors| errors.join("\n"))?;
+    let media = load_more_media(&show, &files, &LoadedMedia::default(), loading)
+        .map_err(|errors| errors.join("\n"))?;
     Ok(Loaded {
         source: Source {
             show,
             media,
             path: path.to_path_buf(),
             media_folder,
+            loading,
         },
         editing: Editing { file, doc },
     })
@@ -800,7 +810,7 @@ fn take_show(
     for cue in &refiled {
         known.forget(cue);
     }
-    let media = load_more_media(&show, &files, &known).map_err(|e| e.join("\n"))?;
+    let media = load_more_media(&show, &files, &known, source.loading).map_err(|e| e.join("\n"))?;
     let before = current.runner.engine.playheads.clone();
     let playheads = standby_after(&before, &current.runner.engine.show, &show);
     // Let the old device go first: some systems allow one stream.
@@ -1129,6 +1139,7 @@ fn open_source(
         media,
         path,
         media_folder,
+        ..
     } = source.clone();
     let first_list = show
         .cue_lists

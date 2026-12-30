@@ -47,11 +47,7 @@ fn main() -> Result<(), String> {
         .map_err(|e| format!("loopback: {e}"))?;
     capture.play().map_err(|e| e.to_string())?;
 
-    let click = Arc::new(Clip {
-        rate,
-        channels: 1,
-        samples: vec![1.0; 48],
-    });
+    let click = Arc::new(Clip::new(rate, 1, vec![1.0; 48]));
     let (main_mix, mut main_tx, main_rx) = mixer(rate, channels);
     let main = output::start(device.clone(), main_mix)?;
     std::thread::sleep(Duration::from_millis(137));
@@ -87,6 +83,7 @@ fn main() -> Result<(), String> {
                     gains: gains(ch),
                     target: gains(ch),
                     stretch: None,
+                    ring: None,
                 });
             }
             id += 1;

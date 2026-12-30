@@ -19,7 +19,10 @@ const USAGE: &str = "usage:
                                        load a show and report what it needs,
                                        and where its sound will play
   cute-player run <show.yaml> [PATCH] [--lookahead SECONDS]
-                                       play it live (Enter = GO; type 'help')
+                    [--stream-over SECONDS|never]
+                                       play it live (Enter = GO; type 'help').
+                                       Sounds longer than --stream-over (default
+                                       30) stream from disk as they play
   cute-player render <show.yaml> <out.wav> [PATCH] [--do \"TIME ACTION [ID]\"]...
                     [--rate HZ] [--channels N] [--length SECONDS]
                                        play it into WAV files, one for each

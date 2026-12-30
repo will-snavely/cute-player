@@ -42,8 +42,10 @@ struct Device {
 /// then hand it to the control thread, which opens the device. A show already
 /// open keeps playing until the new one is ready. `patch`: the one saved for
 /// this show; without one, the show's device names are matched to what's
-/// connected, or else `fallback_device` plays.
+/// connected, or else `fallback_device` plays. Sounds longer than
+/// `stream_over` seconds stream from disk (none, if None).
 #[tauri::command(async)]
+#[allow(clippy::too_many_arguments)] // each is a field the window sends
 fn open_show(
     control: State<'_, Control>,
     path: String,
@@ -51,9 +53,14 @@ fn open_show(
     patch: Option<Patch>,
     fallback_device: Option<String>,
     display_patch: Option<video::DisplayPatch>,
+    stream_over: Option<f64>,
     placements: State<'_, video::Placements>,
 ) -> Result<ShowView, OpenError> {
-    let loaded = control::load(&PathBuf::from(path), media_folder.map(PathBuf::from))?;
+    let loaded = control::load(
+        &PathBuf::from(path),
+        media_folder.map(PathBuf::from),
+        stream_over,
+    )?;
     // Read by the control thread as it opens the show's display windows.
     *placements.0.lock().expect("placements lock") = display_patch;
     let (patch, how) = match patch {

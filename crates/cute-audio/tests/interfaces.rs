@@ -20,11 +20,7 @@ cue_lists: [{id: main, cues: [
 #[test]
 fn each_interface_plays_what_reaches_it_on_its_own_clock() {
     let show = load_str(SHOW).unwrap();
-    let clip = Arc::new(Clip {
-        rate: 1000,
-        channels: 1,
-        samples: vec![1.0; 1000],
-    });
+    let clip = Arc::new(Clip::new(1000, 1, vec![1.0; 1000]));
     let media = LoadedMedia::sounds(HashMap::from([
         ("m".to_string(), clip.clone()),
         ("b".to_string(), clip),
