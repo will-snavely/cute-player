@@ -1,0 +1,86 @@
+# The macOS app, built apart from the Release workflow: macOS runners are
+# sometimes slow to come free, and waiting for one mustn't hold up (or fail)
+# the Windows and Linux installers.
+#
+# A version tag (v0.3.0) builds it and adds it to that version's GitHub
+# Release: the draft the Release workflow makes (this waits for it).
+#
+# Run by hand (Actions > Release (macOS) > Run workflow):
+# - with a tag, it builds that version and adds its macOS app to the
+#   release, draft or published, replacing one already there: to try again
+#   after a run that never got a Mac, or to add the app to an old release;
+# - without, it only builds, and keeps the app as the run's artifact.
+#
+# One app for Apple silicon and Intel Macs, signed ad hoc (tauri.conf.json),
+# not with a developer ID: Gatekeeper warns on first run.
+
+name: Release (macOS)
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Version tag to build and add to its release (v0.3.0); empty: only build"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+# A second run for the same version replaces the first.
+concurrency:
+  group: release-macos-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    # Pinned, so a move of macos-latest doesn't change the build unseen.
+    runs-on: macos-15
+    # Once it has a Mac: a build takes about ten minutes.
+    timeout-minutes: 60
+    env:
+      TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.TAG || github.ref }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-universal
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - run: npm ci
+        working-directory: app
+      - name: Build the app
+        run: npm run tauri build -- --target universal-apple-darwin
+        working-directory: app
+      - name: Keep it
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer-macOS
+          path: target/universal-apple-darwin/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+      - name: Add it to the release
+        if: env.TAG != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Pushed with the tag, the Release workflow is drafting it: wait.
+          for i in $(seq 1 45); do
+            if gh release view "$TAG" > /dev/null 2>&1; then break; fi
+            if [ "$i" = 45 ]; then
+              echo "::error::No GitHub Release for $TAG (the Release workflow makes it)."
+              exit 1
+            fi
+            sleep 20
+          done
+          gh release upload "$TAG" target/universal-apple-darwin/release/bundle/dmg/*.dmg --clobber
