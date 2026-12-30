@@ -10,6 +10,9 @@ a release turns that section into its version's notes (see RELEASING.md).
 ## [Unreleased]
 
 ### Added
+- Several cues can be selected at once while editing (Ctrl-click,
+  Shift-click, Shift+↑ ↓, Ctrl+A): delete, move (keys or drag),
+  duplicate and group them together, as one undo.
 - Cue lists can be added, renamed and deleted: a **+** tab and
   double-click to rename (the list tabs now always show), or the Cue menu.
   Deleting a list takes its cues (undo brings them back); the last list,

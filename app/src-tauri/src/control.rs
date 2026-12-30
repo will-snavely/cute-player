@@ -100,25 +100,28 @@ pub enum Change {
         kind: String,
         file: Option<String>,
     },
-    /// Delete a cue (a group with its cues). Not while cues run.
-    Delete(String),
-    /// Move a cue (a group with its cues). Not while cues run.
+    // These act on the cues selected: one or several, each a group with its
+    // cues. Not while cues run.
+    /// Delete the cues.
+    Delete(Vec<String>),
+    /// Move the cues to one place, together.
     Move {
-        cue: String,
+        cues: Vec<String>,
         to: Spot,
     },
-    /// Move Up (or Down): past the next cue at its level, or out of its group.
+    /// Move Up (or Down): past the cue before the first (after the last) at
+    /// its level, or out of its group; the cues go together.
     Nudge {
-        cue: String,
+        cues: Vec<String>,
         up: bool,
     },
-    /// Put a cue in a new group, which is then the cue to select.
-    Group(String),
-    /// Replace a group with its cues.
-    Ungroup(String),
-    /// Copy a cue (a group with its cues) just after it; the copy is then
-    /// the cue to select.
-    Duplicate(String),
+    /// Put the cues in one new group, which is then the cue to select.
+    Group(Vec<String>),
+    /// Replace groups with their cues.
+    Ungroup(Vec<String>),
+    /// Copy the cues together just after the last of them; the copies are
+    /// then the cues to select.
+    Duplicate(Vec<String>),
     /// Give a media cue another file (a path as picked); it's loaded again.
     File {
         cue: String,
@@ -172,6 +175,8 @@ pub struct EditView {
     pub can_redo: bool,
     /// The cue just added, to select.
     pub added: Option<String>,
+    /// All the cues just made, when several were (duplicated), to select.
+    pub added_all: Vec<String>,
     /// The cue list the edit made (to show it).
     pub added_list: Option<String>,
     /// The show as reopened, when the edit reopened it (its interfaces,
@@ -660,6 +665,7 @@ fn edited(
     let current = live.as_mut().ok_or("no show is open")?;
     let displays_before = display_ids(&current.runner.engine.show);
     let mut added = None;
+    let mut added_all = Vec::new();
     let mut added_list = None;
     let undoing = matches!(change, Change::Undo);
     let edit = match change {
@@ -679,37 +685,45 @@ fn edited(
             added = Some(id);
             Some(edit)
         }
-        Change::Delete(ref cue) => Some(Edit::Delete { cue: cue.clone() }),
-        Change::Move { ref cue, ref to } => Some(Edit::Move {
-            cue: cue.clone(),
+        Change::Delete(ref cues) => Some(Edit::DeleteAll { cues: cues.clone() }),
+        Change::Move { ref cues, ref to } => Some(Edit::MoveAll {
+            cues: cues.clone(),
             to: to.clone(),
         }),
-        Change::Nudge { ref cue, up } => {
-            let to = edit::nudge(current.editing.doc.show(), cue, up).map_err(|e| e.to_string())?;
-            Some(Edit::Move {
-                cue: cue.clone(),
+        Change::Nudge { ref cues, up } => {
+            let show = current.editing.doc.show();
+            let picked = edit::outermost(show, cues).map_err(|e| e.to_string())?;
+            let (end, _) = if up {
+                &picked[0]
+            } else {
+                &picked[picked.len() - 1]
+            };
+            let to = edit::nudge(show, end, up).map_err(|e| e.to_string())?;
+            Some(Edit::MoveAll {
+                cues: cues.clone(),
                 to,
             })
         }
-        Change::Group(ref cue) => {
+        Change::Group(ref cues) => {
             let id = edit::new_id();
             let mut group = edit::new_cue("group", &id, "", None, None);
             if let Some(m) = group.as_mapping_mut() {
                 m.insert("name".into(), "Group".into());
             }
             added = Some(id);
-            Some(Edit::Group {
-                cue: cue.clone(),
+            Some(Edit::GroupAll {
+                cues: cues.clone(),
                 group,
             })
         }
-        Change::Ungroup(ref group) => Some(Edit::Ungroup {
-            group: group.clone(),
+        Change::Ungroup(ref groups) => Some(Edit::UngroupAll {
+            groups: groups.clone(),
         }),
-        Change::Duplicate(ref cue) => {
-            let (edit, id) =
-                edit::duplicate(&current.editing.doc, cue).map_err(|e| e.to_string())?;
-            added = Some(id);
+        Change::Duplicate(ref cues) => {
+            let (edit, made) =
+                edit::duplicate_all(&current.editing.doc, cues).map_err(|e| e.to_string())?;
+            added = made.first().cloned();
+            added_all = made;
             Some(edit)
         }
         Change::File { ref cue, ref file } => {
@@ -776,6 +790,7 @@ fn edited(
     send_events(app, &events);
     let mut view = edit_view(current);
     view.added = added;
+    view.added_all = added_all;
     view.added_list = added_list;
     view.reopened = reopened.map(Box::new);
     view.display_renames = renamed(&displays_before, &display_ids(&current.runner.engine.show));
@@ -1112,6 +1127,7 @@ fn edit_view(live: &Live) -> EditView {
         can_undo: doc.can_undo(),
         can_redo: doc.can_redo(),
         added: None,
+        added_all: Vec::new(),
         added_list: None,
         reopened: None,
         display_renames: Vec::new(),

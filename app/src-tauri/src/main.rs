@@ -149,11 +149,13 @@ fn add_cue(
     )
 }
 
-/// Delete a cue (a group with its cues); refused while others point at it,
-/// or while cues run.
+// The cue commands below act on the cues selected, one or several (each a
+// group with its cues, one undo for all); not while cues run.
+
+/// Delete cues; refused while cues not among them point at them.
 #[tauri::command(async)]
-fn delete_cue(control: State<'_, Control>, cue: String) -> Result<EditView, String> {
-    ask_edit(&control, control::Change::Delete(cue))
+fn delete_cues(control: State<'_, Control>, cues: Vec<String>) -> Result<EditView, String> {
+    ask_edit(&control, control::Change::Delete(cues))
 }
 
 /// Where the window moves a cue: `{"before": id}`, `{"after": id}` or
@@ -166,39 +168,48 @@ enum SpotRequest {
     Into(String),
 }
 
-/// Move a cue (a group with its cues). Not while cues run.
+/// Move cues to one place, together, in the order they're in.
 #[tauri::command(async)]
-fn move_cue(control: State<'_, Control>, cue: String, to: SpotRequest) -> Result<EditView, String> {
+fn move_cues(
+    control: State<'_, Control>,
+    cues: Vec<String>,
+    to: SpotRequest,
+) -> Result<EditView, String> {
     let to = match to {
         SpotRequest::Before(id) => control::Spot::Before(id),
         SpotRequest::After(id) => control::Spot::After(id),
         SpotRequest::Into(id) => control::Spot::Into(id),
     };
-    ask_edit(&control, control::Change::Move { cue, to })
+    ask_edit(&control, control::Change::Move { cues, to })
 }
 
-/// Move Up (`up`) or Down: past the next cue at its level, or out of its group.
+/// Move Up (`up`) or Down: the cues together, past the next cue at the
+/// level of the first (last), or out of its group.
 #[tauri::command(async)]
-fn nudge_cue(control: State<'_, Control>, cue: String, up: bool) -> Result<EditView, String> {
-    ask_edit(&control, control::Change::Nudge { cue, up })
+fn nudge_cues(
+    control: State<'_, Control>,
+    cues: Vec<String>,
+    up: bool,
+) -> Result<EditView, String> {
+    ask_edit(&control, control::Change::Nudge { cues, up })
 }
 
-/// Put a cue in a new group (the view's `added`).
+/// Put cues in one new group (the view's `added`).
 #[tauri::command(async)]
-fn group_cue(control: State<'_, Control>, cue: String) -> Result<EditView, String> {
-    ask_edit(&control, control::Change::Group(cue))
+fn group_cues(control: State<'_, Control>, cues: Vec<String>) -> Result<EditView, String> {
+    ask_edit(&control, control::Change::Group(cues))
 }
 
-/// Replace a group with its cues; refused while others point at the group.
+/// Replace groups with their cues; refused while others point at a group.
 #[tauri::command(async)]
-fn ungroup_cue(control: State<'_, Control>, cue: String) -> Result<EditView, String> {
-    ask_edit(&control, control::Change::Ungroup(cue))
+fn ungroup_cues(control: State<'_, Control>, cues: Vec<String>) -> Result<EditView, String> {
+    ask_edit(&control, control::Change::Ungroup(cues))
 }
 
-/// Copy a cue (a group with its cues) just after it (the view's `added`).
+/// Copy cues together just after the last of them (the view's `added_all`).
 #[tauri::command(async)]
-fn duplicate_cue(control: State<'_, Control>, cue: String) -> Result<EditView, String> {
-    ask_edit(&control, control::Change::Duplicate(cue))
+fn duplicate_cues(control: State<'_, Control>, cues: Vec<String>) -> Result<EditView, String> {
+    ask_edit(&control, control::Change::Duplicate(cues))
 }
 
 /// Give a media cue another file (as picked); not while cues run.
@@ -483,12 +494,12 @@ fn main() {
             edit_cue,
             keep_levels,
             add_cue,
-            delete_cue,
-            move_cue,
-            nudge_cue,
-            group_cue,
-            ungroup_cue,
-            duplicate_cue,
+            delete_cues,
+            move_cues,
+            nudge_cues,
+            group_cues,
+            ungroup_cues,
+            duplicate_cues,
             change_file,
             new_show,
             add_list,

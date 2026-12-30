@@ -66,6 +66,23 @@ pub enum Edit {
     /// Replace a group with its cues. Refused while other cues point at the
     /// group itself; what was the group's own (its wait, triggers) goes.
     Ungroup { group: String },
+    /// Add cues one after another (each its whole mapping), as `Insert` does
+    /// one.
+    InsertAll {
+        list: String,
+        after: Option<String>,
+        cues: Vec<Value>,
+    },
+    /// Delete several cues (one undo), each a group with its cues. Pointers
+    /// from among them don't count; any other refuses it, naming them.
+    DeleteAll { cues: Vec<String> },
+    /// Move several cues to one place, together, in the order they were in
+    /// (one undo). Onto one of them: the others gather round it.
+    MoveAll { cues: Vec<String>, to: Spot },
+    /// Put several cues in one new group, where the first of them was.
+    GroupAll { cues: Vec<String>, group: Value },
+    /// Replace several groups with their cues.
+    UngroupAll { groups: Vec<String> },
     /// Set a media cue's file. Its `source` and `sha256`, which were about
     /// the file it had, go.
     File { cue: String, file: String },
@@ -114,6 +131,11 @@ impl Edit {
                 | Edit::Move { .. }
                 | Edit::Group { .. }
                 | Edit::Ungroup { .. }
+                | Edit::InsertAll { .. }
+                | Edit::DeleteAll { .. }
+                | Edit::MoveAll { .. }
+                | Edit::GroupAll { .. }
+                | Edit::UngroupAll { .. }
                 | Edit::AddList { .. }
                 | Edit::DeleteList { .. }
         )
@@ -415,124 +437,19 @@ pub fn apply(doc: &mut Value, show: &Show, edit: &Edit) -> Result<()> {
             Ok(())
         }
         Edit::Insert { list, after, cue } => {
-            if !cue.is_mapping() {
-                return Err(EditError("a cue is a mapping".into()));
-            }
-            let (siblings, index) = match after {
-                Some(after) => {
-                    let place =
-                        place(show, after).ok_or_else(|| EditError(format!("no cue {after:?}")))?;
-                    let (parent, last) = place.split_at(place.len() - 1);
-                    (siblings_mut(doc, parent, after)?, last[0] + 1)
-                }
-                None => {
-                    let l = show
-                        .cue_lists
-                        .iter()
-                        .position(|l| &l.id == list)
-                        .ok_or_else(|| EditError(format!("no cue list {list:?}")))?;
-                    let siblings = siblings_mut(doc, &[l], list)?;
-                    let end = siblings.len();
-                    (siblings, end)
-                }
-            };
-            siblings.insert(index.min(siblings.len()), cue.clone());
-            Ok(())
+            insert_all(doc, show, list, after.as_deref(), std::slice::from_ref(cue))
         }
-        Edit::Delete { cue } => {
-            let found = show
-                .find(cue)
-                .ok_or_else(|| EditError(format!("no cue {cue:?}")))?;
-            let mut inside = Vec::new();
-            ids_in(found, &mut inside);
-            refuse_if_pointed_at(show, found, &inside, "deleted")?;
-            take(doc, show, cue)?;
-            Ok(())
+        Edit::InsertAll { list, after, cues } => {
+            insert_all(doc, show, list, after.as_deref(), cues)
         }
-        Edit::Move { cue, to } => {
-            let found = show
-                .find(cue)
-                .ok_or_else(|| EditError(format!("no cue {cue:?}")))?;
-            let (anchor, into) = match to {
-                Spot::Before(a) | Spot::After(a) => (a, false),
-                Spot::Into(g) => (g, true),
-            };
-            let target = show
-                .find(anchor)
-                .ok_or_else(|| EditError(format!("no cue {anchor:?}")))?;
-            let mut inside = Vec::new();
-            ids_in(found, &mut inside);
-            if anchor == cue && !into {
-                return Ok(()); // just before or after itself: where it is
-            }
-            if inside.contains(&anchor.as_str()) {
-                return Err(EditError(format!(
-                    "{} can't go inside itself",
-                    found.label()
-                )));
-            }
-            let mut dest = place(show, anchor).ok_or_else(|| lost(anchor))?;
-            match to {
-                Spot::Before(_) => {}
-                Spot::After(_) => *dest.last_mut().expect("a place") += 1,
-                Spot::Into(_) => {
-                    if !matches!(target.kind, CueKind::Group { .. }) {
-                        return Err(EditError(format!("{} isn't a group", target.label())));
-                    }
-                    dest.push(target.children().len());
-                }
-            }
-            let src = place(show, cue).ok_or_else(|| lost(cue))?;
-            let value = take(doc, show, cue)?;
-            // Taking it out moves later cues at its level (and what's in them) up one.
-            let n = src.len();
-            if dest.len() >= n && dest[..n - 1] == src[..n - 1] && dest[n - 1] > src[n - 1] {
-                dest[n - 1] -= 1;
-            }
-            let (parent, last) = dest.split_at(dest.len() - 1);
-            let siblings = siblings_mut(doc, parent, anchor)?;
-            let at = last[0].min(siblings.len());
-            siblings.insert(at, value);
-            Ok(())
-        }
-        Edit::Group { cue, group } => {
-            let Some(mut group) = group.as_mapping().cloned() else {
-                return Err(EditError("a group is a mapping".into()));
-            };
-            if group.get("type").and_then(Value::as_str) != Some("group") {
-                return Err(EditError("a group's type is group".into()));
-            }
-            let place = place(show, cue).ok_or_else(|| lost(cue))?;
-            let (parent, last) = place.split_at(place.len() - 1);
-            let siblings = siblings_mut(doc, parent, cue)?;
-            let slot = siblings.get_mut(last[0]).ok_or_else(|| lost(cue))?;
-            let value = std::mem::replace(slot, Value::Null);
-            let key = key_of(&group, "cues").unwrap_or_else(|| Value::String("cues".into()));
-            group.insert(key, Value::Sequence(vec![value]));
-            *slot = Value::Mapping(group);
-            Ok(())
-        }
-        Edit::Ungroup { group } => {
-            let found = show
-                .find(group)
-                .ok_or_else(|| EditError(format!("no cue {group:?}")))?;
-            if !matches!(found.kind, CueKind::Group { .. }) {
-                return Err(EditError(format!("{} isn't a group", found.label())));
-            }
-            refuse_if_pointed_at(show, found, &[group.as_str()], "ungrouped")?;
-            let place = place(show, group).ok_or_else(|| lost(group))?;
-            let (parent, last) = place.split_at(place.len() - 1);
-            let siblings = siblings_mut(doc, parent, group)?;
-            let value = siblings.get(last[0]).ok_or_else(|| lost(group))?;
-            let cues = value
-                .as_mapping()
-                .and_then(|m| key_of(m, "cues").and_then(|k| m.get(&k)))
-                .and_then(Value::as_sequence)
-                .cloned()
-                .unwrap_or_default();
-            siblings.splice(last[0]..=last[0], cues);
-            Ok(())
-        }
+        Edit::Delete { cue } => delete_all(doc, show, std::slice::from_ref(cue)),
+        Edit::DeleteAll { cues } => delete_all(doc, show, cues),
+        Edit::Move { cue, to } => move_all(doc, show, std::slice::from_ref(cue), to),
+        Edit::MoveAll { cues, to } => move_all(doc, show, cues, to),
+        Edit::Group { cue, group } => group_all(doc, show, std::slice::from_ref(cue), group),
+        Edit::GroupAll { cues, group } => group_all(doc, show, cues, group),
+        Edit::Ungroup { group } => ungroup_all(doc, show, std::slice::from_ref(group)),
+        Edit::UngroupAll { groups } => ungroup_all(doc, show, groups),
         Edit::File { cue, file } => {
             let found = show
                 .find(cue)
@@ -612,6 +529,204 @@ pub fn apply(doc: &mut Value, show: &Show, edit: &Edit) -> Result<()> {
             Ok(())
         }
     }
+}
+
+/// The cues `ids` name, each once, in the order they're in the show, with
+/// where each is. A cue inside another of them is left out: it goes with
+/// that one.
+pub fn outermost(show: &Show, ids: &[String]) -> Result<Vec<(String, Vec<usize>)>> {
+    if ids.is_empty() {
+        return Err(EditError("which cues?".into()));
+    }
+    let mut found: Vec<(String, Vec<usize>)> = Vec::new();
+    for id in ids {
+        let at = place(show, id).ok_or_else(|| EditError(format!("no cue {id:?}")))?;
+        if !found.iter().any(|(_, p)| *p == at) {
+            found.push((id.clone(), at));
+        }
+    }
+    found.sort_by(|a, b| a.1.cmp(&b.1));
+    let all: Vec<Vec<usize>> = found.iter().map(|(_, p)| p.clone()).collect();
+    found.retain(|(_, p)| {
+        !all.iter()
+            .any(|q| q.len() < p.len() && p[..q.len()] == q[..])
+    });
+    Ok(found)
+}
+
+/// A place in the document after the cue at `gone` is taken out: later
+/// cues at its level, and what's in them, move up one.
+fn shift_up(at: &mut [usize], gone: &[usize]) {
+    let n = gone.len();
+    if at.len() >= n && at[..n - 1] == gone[..n - 1] && at[n - 1] > gone[n - 1] {
+        at[n - 1] -= 1;
+    }
+}
+
+/// Cues added one after another just after `after`, at its level; with no
+/// `after`, at the end of `list`.
+fn insert_all(
+    doc: &mut Value,
+    show: &Show,
+    list: &str,
+    after: Option<&str>,
+    cues: &[Value],
+) -> Result<()> {
+    if cues.iter().any(|c| !c.is_mapping()) {
+        return Err(EditError("a cue is a mapping".into()));
+    }
+    let (siblings, index) = match after {
+        Some(after) => {
+            let place = place(show, after).ok_or_else(|| EditError(format!("no cue {after:?}")))?;
+            let (parent, last) = place.split_at(place.len() - 1);
+            (siblings_mut(doc, parent, after)?, last[0] + 1)
+        }
+        None => {
+            let l = list_index(show, list)?;
+            let siblings = siblings_mut(doc, &[l], list)?;
+            let end = siblings.len();
+            (siblings, end)
+        }
+    };
+    let at = index.min(siblings.len());
+    siblings.splice(at..at, cues.iter().cloned());
+    Ok(())
+}
+
+/// Delete cues, each a group with its cues; refused while cues not among
+/// them point at any of them.
+fn delete_all(doc: &mut Value, show: &Show, cues: &[String]) -> Result<()> {
+    let picked = outermost(show, cues)?;
+    let found = picked
+        .iter()
+        .map(|(id, _)| show.find(id).ok_or_else(|| lost(id)))
+        .collect::<Result<Vec<&Cue>>>()?;
+    let mut all = Vec::new();
+    for cue in &found {
+        ids_in(cue, &mut all);
+    }
+    for cue in &found {
+        let mut inside = Vec::new();
+        ids_in(cue, &mut inside);
+        refuse_pointers_from(show, &cue.label(), &inside, &all, "deleted")?;
+    }
+    // Last first, so the places of those before stay right.
+    for (id, _) in picked.iter().rev() {
+        take(doc, show, id)?;
+    }
+    Ok(())
+}
+
+/// Move cues to one place together, in the order they were in. Before or
+/// after one of them: the others gather round it, those before it before.
+fn move_all(doc: &mut Value, show: &Show, cues: &[String], to: &Spot) -> Result<()> {
+    let picked = outermost(show, cues)?;
+    let (anchor, into) = match to {
+        Spot::Before(a) | Spot::After(a) => (a, false),
+        Spot::Into(g) => (g, true),
+    };
+    let target = show
+        .find(anchor)
+        .ok_or_else(|| EditError(format!("no cue {anchor:?}")))?;
+    let anchor_at = place(show, anchor).ok_or_else(|| lost(anchor))?;
+    for (id, p) in &picked {
+        let within = anchor_at.len() > p.len() && anchor_at[..p.len()] == p[..];
+        if within || (into && id == anchor) {
+            let label = show.find(id).map(Cue::label).unwrap_or_default();
+            return Err(EditError(format!("{label} can't go inside itself")));
+        }
+    }
+    if into && !matches!(target.kind, CueKind::Group { .. }) {
+        return Err(EditError(format!("{} isn't a group", target.label())));
+    }
+    let anchor_moves = picked.iter().any(|(id, _)| id == anchor);
+    let movers: Vec<&(String, Vec<usize>)> = picked.iter().filter(|(id, _)| id != anchor).collect();
+    if movers.is_empty() {
+        return Ok(()); // just before or after itself: where it is
+    }
+    // Taken out last first, so the places of those before stay right; the
+    // anchor's place follows.
+    let mut at = anchor_at.clone();
+    let mut taken = Vec::new();
+    for (id, p) in movers.iter().rev() {
+        taken.push((*p < anchor_at, take(doc, show, id)?));
+        shift_up(&mut at, p);
+    }
+    taken.reverse();
+    if into {
+        siblings_mut(doc, &at, anchor)?.extend(taken.into_iter().map(|(_, v)| v));
+        return Ok(());
+    }
+    let (before, after): (Vec<_>, Vec<_>) = if anchor_moves {
+        taken.into_iter().partition(|(b, _)| *b)
+    } else if matches!(to, Spot::Before(_)) {
+        (taken, Vec::new())
+    } else {
+        (Vec::new(), taken)
+    };
+    let (parent, last) = at.split_at(at.len() - 1);
+    let siblings = siblings_mut(doc, parent, anchor)?;
+    let i = last[0].min(siblings.len());
+    let n = before.len();
+    siblings.splice(i..i, before.into_iter().map(|(_, v)| v));
+    let j = (i + n + 1).min(siblings.len());
+    siblings.splice(j..j, after.into_iter().map(|(_, v)| v));
+    Ok(())
+}
+
+/// Put cues in one new group (its mapping: type and id included), where the
+/// first of them was, in the order they were in.
+fn group_all(doc: &mut Value, show: &Show, cues: &[String], group: &Value) -> Result<()> {
+    let Some(mut group) = group.as_mapping().cloned() else {
+        return Err(EditError("a group is a mapping".into()));
+    };
+    if group.get("type").and_then(Value::as_str) != Some("group") {
+        return Err(EditError("a group's type is group".into()));
+    }
+    let picked = outermost(show, cues)?;
+    let (first, first_at) = &picked[0];
+    let mut at = first_at.clone();
+    let mut rest = Vec::new();
+    for (id, p) in picked[1..].iter().rev() {
+        rest.push(take(doc, show, id)?);
+        shift_up(&mut at, p);
+    }
+    rest.reverse();
+    let (parent, last) = at.split_at(at.len() - 1);
+    let siblings = siblings_mut(doc, parent, first)?;
+    let slot = siblings.get_mut(last[0]).ok_or_else(|| lost(first))?;
+    let mut inner = vec![std::mem::replace(slot, Value::Null)];
+    inner.extend(rest);
+    let key = key_of(&group, "cues").unwrap_or_else(|| Value::String("cues".into()));
+    group.insert(key, Value::Sequence(inner));
+    *slot = Value::Mapping(group);
+    Ok(())
+}
+
+/// Replace groups with their cues; refused while others point at a group
+/// itself (what was the group's own, its wait and triggers, goes).
+fn ungroup_all(doc: &mut Value, show: &Show, groups: &[String]) -> Result<()> {
+    let picked = outermost(show, groups)?;
+    for (id, _) in &picked {
+        let found = show.find(id).ok_or_else(|| lost(id))?;
+        if !matches!(found.kind, CueKind::Group { .. }) {
+            return Err(EditError(format!("{} isn't a group", found.label())));
+        }
+        refuse_if_pointed_at(show, found, &[id.as_str()], "ungrouped")?;
+    }
+    for (id, at) in picked.iter().rev() {
+        let (parent, last) = at.split_at(at.len() - 1);
+        let siblings = siblings_mut(doc, parent, id)?;
+        let value = siblings.get(last[0]).ok_or_else(|| lost(id))?;
+        let cues = value
+            .as_mapping()
+            .and_then(|m| key_of(m, "cues").and_then(|k| m.get(&k)))
+            .and_then(Value::as_sequence)
+            .cloned()
+            .unwrap_or_default();
+        siblings.splice(last[0]..=last[0], cues);
+    }
+    Ok(())
 }
 
 /// A cue list as the operator knows it: by its name, else its id.
@@ -792,10 +907,22 @@ fn refuse_if_pointed_at(show: &Show, cue: &Cue, inside: &[&str], what: &str) -> 
 /// Refuse to `what` the thing called `label` while cues other than
 /// `inside` point at any of `inside`, naming them.
 fn refuse_pointers(show: &Show, label: &str, inside: &[&str], what: &str) -> Result<()> {
+    refuse_pointers_from(show, label, inside, inside, what)
+}
+
+/// Refuse to `what` the thing called `label` while cues other than
+/// `going` (all that go with it) point at any of `inside`, naming them.
+fn refuse_pointers_from(
+    show: &Show,
+    label: &str,
+    inside: &[&str],
+    going: &[&str],
+    what: &str,
+) -> Result<()> {
     let pointing: Vec<String> = show
         .walk()
         .into_iter()
-        .filter(|c| !inside.contains(&c.id.as_str()))
+        .filter(|c| !going.contains(&c.id.as_str()))
         .filter(|c| {
             target_of(c).is_some_and(|t| inside.contains(&t.as_str()))
                 || c.triggers.iter().any(|t| match t {
@@ -863,34 +990,51 @@ pub fn nudge(show: &Show, cue: &str, up: bool) -> Result<Spot> {
 /// copy that pointed inside the original point at the copies; others are
 /// kept.
 pub fn duplicate(doc: &Document, cue: &str) -> Result<(Edit, String)> {
+    let (edit, mut made) = duplicate_all(doc, &[cue.to_string()])?;
+    let Edit::InsertAll {
+        list,
+        after,
+        mut cues,
+    } = edit
+    else {
+        unreachable!("duplicate_all inserts");
+    };
+    Ok((
+        Edit::Insert {
+            list,
+            after,
+            cue: cues.remove(0),
+        },
+        made.remove(0),
+    ))
+}
+
+/// The edit that duplicates cues (groups with their cues) together, just
+/// after the last of them, in the order they're in; and the copies' ids.
+/// As [`duplicate`]: new ids, free numbers after it, and targets and cue
+/// triggers that pointed among the originals point at the copies.
+pub fn duplicate_all(doc: &Document, cues: &[String]) -> Result<(Edit, Vec<String>)> {
     let show = doc.show();
-    let found = show
-        .find(cue)
-        .ok_or_else(|| EditError(format!("no cue {cue:?}")))?;
-    let place = place(show, cue).ok_or_else(|| lost(cue))?;
-    let list = show.cue_lists[place[0]].id.clone();
-    let mut at = doc
-        .value
-        .get("cue_lists")
-        .and_then(|l| l.get(place[0]))
-        .ok_or_else(|| lost(cue))?;
-    for &i in &place[1..] {
-        at = at
-            .get("cues")
-            .and_then(|c| c.get(i))
-            .ok_or_else(|| lost(cue))?;
-    }
-    let mut copy = at.clone();
+    let picked = outermost(show, cues)?;
+    let found = picked
+        .iter()
+        .map(|(id, _)| show.find(id).ok_or_else(|| lost(id)))
+        .collect::<Result<Vec<&Cue>>>()?;
+    let (last, last_at) = picked.last().expect("outermost finds one at least");
+    let list = show.cue_lists[last_at[0]].id.clone();
 
     let mut old = Vec::new();
-    ids_in(found, &mut old);
+    for cue in &found {
+        ids_in(cue, &mut old);
+    }
     let ids: std::collections::HashMap<String, String> =
         old.iter().map(|id| (id.to_string(), new_id())).collect();
     fn numbered(cue: &Cue) -> usize {
         usize::from(!cue.number.trim().is_empty())
             + cue.children().iter().map(numbered).sum::<usize>()
     }
-    let numbers = next_numbers(show, &list, Some(cue), numbered(found));
+    let count = found.iter().map(|c| numbered(c)).sum();
+    let numbers = next_numbers(show, &list, Some(last), count);
 
     struct Renew<'a> {
         ids: &'a std::collections::HashMap<String, String>,
@@ -935,22 +1079,35 @@ pub fn duplicate(doc: &Document, cue: &str) -> Result<(Edit, String)> {
         }
         Ok(())
     }
-    renew(
-        &mut copy,
-        found,
-        &mut Renew {
-            ids: &ids,
-            numbers: numbers.into_iter(),
-        },
-    )?;
-    let id = ids[cue].clone();
+    let mut r = Renew {
+        ids: &ids,
+        numbers: numbers.into_iter(),
+    };
+    let mut copies = Vec::new();
+    for ((id, at), cue) in picked.iter().zip(&found) {
+        let mut value = doc
+            .value
+            .get("cue_lists")
+            .and_then(|l| l.get(at[0]))
+            .ok_or_else(|| lost(id))?;
+        for &i in &at[1..] {
+            value = value
+                .get("cues")
+                .and_then(|c| c.get(i))
+                .ok_or_else(|| lost(id))?;
+        }
+        let mut copy = value.clone();
+        renew(&mut copy, cue, &mut r)?;
+        copies.push(copy);
+    }
+    let made = picked.iter().map(|(id, _)| ids[id].clone()).collect();
     Ok((
-        Edit::Insert {
+        Edit::InsertAll {
             list,
-            after: Some(cue.to_string()),
-            cue: copy,
+            after: Some(last.clone()),
+            cues: copies,
         },
-        id,
+        made,
     ))
 }
 
@@ -1958,5 +2115,156 @@ cue_lists: [{id: main, cues: [
             })
             .unwrap_err();
         assert!(err.0.contains("cue 4 has no file"), "{err}");
+    }
+
+    /// The show's cues by id, a group's in brackets after it: "a g[b fb m] s z".
+    fn shape(show: &Show) -> String {
+        fn one(cue: &Cue) -> String {
+            match cue.children() {
+                [] if !matches!(cue.kind, CueKind::Group { .. }) => cue.id.clone(),
+                inner => format!(
+                    "{}[{}]",
+                    cue.id,
+                    inner.iter().map(one).collect::<Vec<_>>().join(" ")
+                ),
+            }
+        }
+        show.cue_lists
+            .iter()
+            .map(|l| l.cues.iter().map(one).collect::<Vec<_>>().join(" "))
+            .collect::<Vec<_>>()
+            .join(" | ")
+    }
+
+    fn several(ids: &[&str]) -> Vec<String> {
+        ids.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn several_cues_are_picked_in_order_without_those_inside_others() {
+        let show = crate::show::load_str(STRUCTURE).unwrap();
+        let picked: Vec<String> = outermost(&show, &several(&["z", "b", "g", "a", "z"]))
+            .unwrap()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(picked, ["a", "g", "z"]);
+        assert!(outermost(&show, &[]).is_err());
+        let err = outermost(&show, &several(&["a", "nope"])).unwrap_err();
+        assert!(err.0.contains("no cue \"nope\""), "{err}");
+    }
+
+    #[test]
+    fn several_cues_are_deleted_at_once() {
+        let mut d = Document::parse(STRUCTURE).unwrap();
+        let start = shape(d.show());
+        // s points at a: both together is fine, a alone isn't.
+        let err = d
+            .apply(&Edit::DeleteAll {
+                cues: several(&["a", "z"]),
+            })
+            .unwrap_err();
+        assert!(
+            err.0.contains("cue 1 can't be deleted: cue 3 points at it"),
+            "{err}"
+        );
+        assert_eq!(shape(d.show()), start);
+        let all = Edit::DeleteAll {
+            cues: several(&["s", "a", "fb", "z"]),
+        };
+        assert!(all.is_structural());
+        d.apply(&all).unwrap();
+        assert_eq!(shape(d.show()), "g[b m]");
+        d.undo();
+        assert_eq!(shape(d.show()), start, "one undo");
+    }
+
+    #[test]
+    fn several_cues_move_together() {
+        let mut d = Document::parse(STRUCTURE).unwrap();
+        let start = shape(d.show());
+        let move_all = |cues: &[&str], to: Spot| Edit::MoveAll {
+            cues: several(cues),
+            to,
+        };
+        // Scattered cues land together, in the order they were in.
+        d.apply(&move_all(&["z", "a"], after("b"))).unwrap();
+        assert_eq!(shape(d.show()), "g[b a z fb m] s");
+        d.apply(&move_all(&["a", "z"], before("g"))).unwrap();
+        assert_eq!(shape(d.show()), "a z g[b fb m] s");
+        d.apply(&move_all(&["a", "fb", "z"], into("g"))).unwrap();
+        assert_eq!(shape(d.show()), "g[b m a z fb] s");
+        // Onto one of them: the others gather round it.
+        d.apply(&move_all(&["b", "a", "s"], before("a"))).unwrap();
+        assert_eq!(shape(d.show()), "g[m b a s z fb]");
+        // A group with one of its own cues: the group carries it.
+        d.apply(&move_all(&["g", "m"], before("g"))).unwrap();
+        assert_eq!(shape(d.show()), "g[m b a s z fb]");
+        let err = d.apply(&move_all(&["a", "g"], into("g"))).unwrap_err();
+        assert!(err.0.contains("can't go inside itself"), "{err}");
+        let err = d.apply(&move_all(&["g"], after("b"))).unwrap_err();
+        assert!(err.0.contains("can't go inside itself"), "{err}");
+        for _ in 0..4 {
+            d.undo();
+        }
+        assert_eq!(shape(d.show()), start, "one undo each");
+    }
+
+    #[test]
+    fn several_cues_are_grouped_and_groups_ungrouped() {
+        let mut d = Document::parse(STRUCTURE).unwrap();
+        let start = shape(d.show());
+        let group = new_cue("group", "n", "", None, None);
+        d.apply(&Edit::GroupAll {
+            cues: several(&["z", "b", "a"]),
+            group,
+        })
+        .unwrap();
+        assert_eq!(shape(d.show()), "n[a b z] g[fb m] s");
+        d.apply(&Edit::UngroupAll {
+            groups: several(&["g", "n"]),
+        })
+        .unwrap();
+        assert_eq!(shape(d.show()), "a b z fb m s");
+        // fb points at b, but not at a group: ungrouping n and g was fine.
+        let err = d
+            .apply(&Edit::UngroupAll {
+                groups: several(&["a"]),
+            })
+            .unwrap_err();
+        assert!(err.0.contains("isn't a group"), "{err}");
+        d.undo();
+        d.undo();
+        assert_eq!(shape(d.show()), start);
+    }
+
+    #[test]
+    fn several_cues_are_duplicated_together() {
+        let mut d = Document::parse(STRUCTURE).unwrap();
+        // s stops a: a copy of both stops the copy of a.
+        let (edit, made) = duplicate_all(&d, &several(&["s", "a"])).unwrap();
+        d.apply(&edit).unwrap();
+        let show = d.show();
+        let top: Vec<&str> = show.cue_lists[0]
+            .cues
+            .iter()
+            .map(|c| c.id.as_str())
+            .collect();
+        assert_eq!(top[..3], ["a", "g", "s"]);
+        assert_eq!(top[3..5], [made[0].as_str(), made[1].as_str()]);
+        assert_eq!(top[5], "z");
+        let copy_a = show.find(&made[0]).unwrap();
+        let copy_s = show.find(&made[1]).unwrap();
+        assert!(matches!(&copy_s.kind, CueKind::Stop { target } if *target == made[0]));
+        // Numbered after s (3) and before z (4).
+        assert_eq!(
+            (copy_a.number.as_str(), copy_s.number.as_str()),
+            ("3.5", "3.7")
+        );
+        // One cue: as duplicate.
+        let (one, id) = duplicate(&d, "z").unwrap();
+        assert!(matches!(one, Edit::Insert { .. }));
+        d.apply(&one).unwrap();
+        assert_eq!(d.show().find(&id).unwrap().number, "5");
     }
 }
