@@ -567,12 +567,36 @@ tr.inspected td {
   gap: 0.6rem;
   margin-bottom: 0.4rem;
 }
-.editing-badge {
-  color: var(--amber);
-  border: 1px solid var(--amber);
-  border-radius: 999px;
-  padding: 0 0.6rem;
+/* The Edit lock: quiet while locked, amber while editing; same place, same size. */
+.lock-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex: 0 0 auto;
+  height: 1.7rem;
+  min-width: 6.2rem;
+  justify-content: center;
+  padding: 0 0.65rem;
   font-size: 0.8rem;
+  color: var(--muted);
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.lock-toggle:hover {
+  color: var(--text);
+  border-color: var(--accent);
+}
+.lock-toggle.unlocked {
+  color: var(--amber);
+  border-color: var(--amber);
+  background: rgba(240, 180, 41, 0.1);
+}
+.lock-toggle.unlocked:hover {
+  background: rgba(240, 180, 41, 0.18);
+}
+.padlock {
+  display: block;
 }
 /* The cue's own fields on the left, its sound on the right (stacked when narrow). */
 .inspector-body {

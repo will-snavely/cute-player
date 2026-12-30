@@ -108,6 +108,54 @@ export function Chevron({ side, open }: { side: "right" | "bottom"; open: boolea
   );
 }
 
+/** A padlock, shut or open. */
+function Padlock({ open }: { open: boolean }) {
+  return (
+    <svg className="padlock" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
+      <rect x="3" y="7" width="10" height="7.5" rx="1.5" fill="currentColor" />
+      <path
+        d={open ? "M5.5 7V4.8a2.5 2.5 0 0 1 4.9-.7" : "M5.5 7V4.8a2.5 2.5 0 0 1 5 0V7"}
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+/**
+ * The Edit lock, one button both ways: shut ("Locked") for the show, open
+ * ("Editing") while cues may be changed. Its place never moves.
+ */
+export function LockToggle({
+  unlocked,
+  disabled,
+  onToggle,
+}: {
+  unlocked: boolean;
+  disabled?: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <button
+      className={unlocked ? "lock-toggle unlocked" : "lock-toggle"}
+      onMouseDown={(e) => e.preventDefault()} // keep focus off: Space stays GO
+      onClick={onToggle}
+      disabled={disabled}
+      aria-pressed={unlocked}
+      title={
+        unlocked
+          ? "Editing: edits apply from each cue's next start. Click to lock."
+          : "Locked: click to allow editing cues"
+      }
+    >
+      <Padlock open={unlocked} />
+      <span>{unlocked ? "Editing" : "Locked"}</span>
+    </button>
+  );
+}
+
 /**
  * The button that hides or shows a panel. It sits first in the panel's bar,
  * at the same place whether the panel is open or folded.

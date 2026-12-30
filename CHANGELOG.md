@@ -17,6 +17,9 @@ a release turns that section into its version's notes (see RELEASING.md).
 - The inspector keeps one height, whatever cue it shows (or none), so the
   cue list no longer jumps; its header and tabs stay put while the fields
   scroll.
+- The Edit lock is one button in the inspector's bar that locks as well as
+  unlocks (Locked / Editing), always in the same place; the Edit menu item
+  reads Unlock editing or Lock editing to match.
 
 ## [0.3.0] - 2026-12-30
 

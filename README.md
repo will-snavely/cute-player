@@ -245,8 +245,9 @@ Open a show (or drop it on the window), and run it:
 - **Editing:** the inspector under the cue list shows the standby cue's
   fields in tabs: Basics, then whichever of Fade, Time & Loops, Audio
   Levels, Geometry and Script the cue has (the tab you pick stays picked
-  as you move between cues that have it). It's behind an Edit lock (locked at each start): **Edit → Unlock
-  editing**, or the inspector's lock button, lets you change them, and then
+  as you move between cues that have it). It's behind an Edit lock (locked at each start): the
+  lock button at the right of the inspector's bar (**Locked** / **Editing**)
+  or **Edit → Unlock editing** (**Lock editing**) turns it off and on. Unlocked, you can change them, and then
   it stays on the cue you click or move to with ↑ ↓ (a GO doesn't take it
   away). Number, name, notes, armed, pre- and post-wait (seconds, or
   `500ms`, `1:23.5`), continue mode; a wait's duration, a group's mode;

@@ -28,7 +28,7 @@ import { DisplayPatchDialog } from "./DisplayPatchDialog";
 import { Inspector } from "./Inspector";
 import { Levels } from "./Levels";
 import { Menu, MenuBar, MenuItem, MenuNote, MenuSeparator } from "./Menu";
-import { Chevron, MIN_BOTTOM, MIN_SIDE, PanelToggle, Splitter, useLayout } from "./Panels";
+import { Chevron, LockToggle, MIN_BOTTOM, MIN_SIDE, PanelToggle, Splitter, useLayout } from "./Panels";
 import { PatchDialog } from "./PatchDialog";
 import { ShowSetupDialog } from "./ShowSetupDialog";
 
@@ -774,6 +774,16 @@ export default function App() {
   const several = selection.length > 1;
   const selectionRef = useRef(selection);
   selectionRef.current = selection;
+
+  /** The Edit lock, from the menu or the inspector's bar. */
+  const toggleLock = () => {
+    if (unlocked) {
+      // A field being typed in keeps what's typed: leaving it commits it.
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    } else setSelected(playhead);
+    setPicked([]);
+    setUnlocked(!unlocked);
+  };
   /** Select more cues: Ctrl-click adds a cue or takes it out; Shift-click (and
    * Shift+↑ ↓) selects the cues from the anchor to it. The cue reached is inspected. */
   const pick = useCallback(
@@ -1183,16 +1193,11 @@ export default function App() {
             </MenuItem>
             <MenuSeparator />
             <MenuItem
-              checked={unlocked}
-              onSelect={() => {
-                if (!unlocked) setSelected(playhead);
-                setPicked([]);
-                setUnlocked(!unlocked);
-              }}
+              onSelect={toggleLock}
               disabled={!show}
               title="Allow editing cues in the inspector; lock it again for the show"
             >
-              Unlock editing
+              {unlocked ? "Lock editing" : "Unlock editing"}
             </MenuItem>
             <MenuNote>Running cues play on as they started; an edit applies from a cue's next start.</MenuNote>
             <MenuSeparator />
@@ -1695,6 +1700,8 @@ export default function App() {
                         : "No cue selected"}
                   </span>
                 )}
+                <div className="spacer" />
+                <LockToggle unlocked={unlocked} onToggle={toggleLock} />
               </div>
               {layout.bottomOpen &&
                 (several ? (
@@ -1711,10 +1718,6 @@ export default function App() {
                   <Inspector
                     detail={detail}
                     locked={!unlocked}
-                    onUnlock={() => {
-                      setSelected(inspected);
-                      setUnlocked(true);
-                    }}
                     onEdit={editCue}
                     onChangeFile={canRestructure ? () => void changeFile() : undefined}
                     onProblem={notify}
