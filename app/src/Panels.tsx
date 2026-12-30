@@ -14,11 +14,11 @@ export interface Layout {
   bottomOpen: boolean;
 }
 
-export const DEFAULT_LAYOUT: Layout = { sideWidth: 308, sideOpen: true, bottomHeight: 280, bottomOpen: true };
+export const DEFAULT_LAYOUT: Layout = { sideWidth: 308, sideOpen: true, bottomHeight: 300, bottomOpen: true };
 
 /** The smallest a panel is dragged to; the cue list always keeps as much (CSS keeps that). */
 export const MIN_SIDE = 220;
-export const MIN_BOTTOM = 120;
+export const MIN_BOTTOM = 150;
 
 function savedLayout(): Layout {
   try {
@@ -98,26 +98,41 @@ export function Splitter({
   );
 }
 
-/** The chevron in an open panel's header that folds it to a strip (the strip opens it). */
-export function FoldButton({
+/** A chevron pointing the way the panel will go: away when open, back when folded. */
+export function Chevron({ side, open }: { side: "right" | "bottom"; open: boolean }) {
+  const dir = side === "bottom" ? (open ? "down" : "up") : open ? "right" : "left";
+  return (
+    <svg className={`chevron chevron-${dir}`} viewBox="0 0 12 12" width="12" height="12" aria-hidden="true">
+      <path d="M2.5 4.5 6 8l3.5-3.5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+/**
+ * The button that hides or shows a panel. It sits first in the panel's bar,
+ * at the same place whether the panel is open or folded.
+ */
+export function PanelToggle({
+  open,
   side,
   what,
-  onFold,
+  onToggle,
 }: {
-  /** Where the panel is: the chevron points the way it folds. */
+  open: boolean;
   side: "right" | "bottom";
   what: string;
-  onFold: () => void;
+  onToggle: () => void;
 }) {
   return (
     <button
-      className="fold"
+      className="panel-toggle"
       onMouseDown={(e) => e.preventDefault()} // keep focus off: Space stays GO
-      onClick={onFold}
-      aria-label={`Hide ${what}`}
-      title={`Hide ${what}`}
+      onClick={onToggle}
+      aria-expanded={open}
+      title={open ? `Hide ${what}` : `Show ${what}`}
     >
-      {side === "right" ? "▸" : "▾"}
+      <Chevron side={side} open={open} />
+      <span>{open ? "Hide" : "Show"}</span>
     </button>
   );
 }

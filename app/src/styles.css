@@ -444,50 +444,93 @@ code {
   flex-direction: column;
   background: var(--panel);
 }
+/* Folded, only its bar is left, at the foot of the list. */
+.bottom.folded {
+  flex: 0 0 auto;
+  border-top: 1px solid var(--line);
+}
 
-/* A panel's fold button, and the strip a folded panel leaves. */
-.fold {
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  padding: 0 0.45rem;
-  font-size: 1.15rem;
-  line-height: 1.3;
-  color: var(--muted);
-}
-.fold:hover {
-  color: var(--text);
-  border-color: var(--line);
-}
-.strip {
+/* A panel's bar: its Hide/Show button first, always in the same place, then its name. */
+.panel-bar {
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
   gap: 0.6rem;
+  min-width: 0;
+}
+.bottom .panel-bar {
+  padding: 0.4rem 1rem 0.2rem;
+}
+.bottom.folded .panel-bar {
+  padding-bottom: 0.4rem;
+}
+.panel-bar h2 {
+  font-size: 0.8rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  margin: 0;
+}
+.panel-summary {
+  font-size: 0.85rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The Hide/Show button: a button that looks like one, with words. */
+.panel-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex: 0 0 auto;
+  padding: 0.15rem 0.6rem 0.15rem 0.45rem;
+  font-size: 0.8rem;
+  color: var(--text);
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.panel-toggle:hover,
+.strip-side:hover .panel-toggle {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.panel-toggle.as-label {
+  padding: 0.3rem;
+}
+.chevron {
+  display: block;
+  transition: transform 0.12s;
+}
+.chevron-up {
+  transform: rotate(180deg);
+}
+.chevron-left {
+  transform: rotate(90deg);
+}
+.chevron-right {
+  transform: rotate(-90deg);
+}
+
+/* Running & Log folded: the whole strip shows it again. */
+.strip-side {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.6rem 0.4rem;
   background: var(--panel);
   color: var(--text);
   border: none;
+  border-left: 1px solid var(--line);
   border-radius: 0;
   font-size: 0.85rem;
+  cursor: pointer;
 }
-.strip:hover {
+.strip-side:hover {
   background: var(--panel-2);
-}
-.strip-glyph {
-  color: var(--muted);
-  font-size: 1.1rem;
-  line-height: 1;
-}
-.strip-bottom {
-  flex: 0 0 auto;
-  border-top: 1px solid var(--line);
-  padding: 0.3rem 1rem;
-  text-align: left;
-}
-.strip-side {
-  flex: 0 0 auto;
-  flex-direction: column;
-  border-left: 1px solid var(--line);
-  padding: 0.6rem 0.3rem;
 }
 .strip-words {
   writing-mode: vertical-rl;
@@ -511,8 +554,13 @@ tr.inspected td {
 .inspector-tabs {
   flex-shrink: 0;
 }
-/* Several cues selected: a summary where the inspector was. */
-.inspector.selection p {
+/* Under the panel's bar, a little less room above. */
+.bottom .inspector {
+  padding-top: 0.25rem;
+}
+/* Several cues selected, or none: a line where the inspector was. */
+.inspector.selection p,
+.inspector.empty p {
   margin: 0;
 }
 .inspector-head {
@@ -827,12 +875,10 @@ tr.paused .fill {
   overflow-y: auto;
   gap: 0.5rem;
 }
-.side-head {
-  display: flex;
-  align-items: center;
+.side .panel-bar {
   margin-top: 0.5rem;
 }
-.side-head h2 {
+.side .panel-bar h2 {
   margin: 0;
 }
 .side h2 {

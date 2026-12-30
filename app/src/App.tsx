@@ -28,7 +28,7 @@ import { DisplayPatchDialog } from "./DisplayPatchDialog";
 import { Inspector } from "./Inspector";
 import { Levels } from "./Levels";
 import { Menu, MenuBar, MenuItem, MenuNote, MenuSeparator } from "./Menu";
-import { FoldButton, MIN_BOTTOM, MIN_SIDE, Splitter, useLayout } from "./Panels";
+import { Chevron, MIN_BOTTOM, MIN_SIDE, PanelToggle, Splitter, useLayout } from "./Panels";
 import { PatchDialog } from "./PatchDialog";
 import { ShowSetupDialog } from "./ShowSetupDialog";
 
@@ -1104,10 +1104,6 @@ export default function App() {
     settingUp,
   ]);
 
-  const bottomFold = (
-    <FoldButton side="bottom" what="the inspector" onFold={() => changeLayout({ bottomOpen: false })} />
-  );
-
   return (
     <div className="app">
       <header className="topbar">
@@ -1668,77 +1664,83 @@ export default function App() {
                 </tbody>
               </table>
             </section>
-            {layout.bottomOpen ? (
-              <>
-                <Splitter
-                  direction="column"
-                  panel={bottomRef}
-                  min={MIN_BOTTOM}
-                  onSize={(px) => changeLayout({ bottomHeight: px })}
-                />
-                {/* A height of its own, whatever it holds: the cue list never jumps. */}
-                <div className="bottom" ref={bottomRef} style={{ height: layout.bottomHeight }}>
-                  {several ? (
-                    <section className="inspector selection" aria-label="Selection">
-                      <header className="inspector-head">
-                        <strong>{selection.length} cues selected</strong>
-                        <div className="spacer" />
-                        {bottomFold}
-                      </header>
-                      <p className="muted">
-                        Delete, Move up and down (Alt+↑ ↓), Duplicate (Ctrl+D) and Group (Ctrl+G) act on them all;
-                        drag one of them to move them together. Click a cue to select just it.
-                      </p>
-                    </section>
-                  ) : detail ? (
-                    <Inspector
-                      detail={detail}
-                      locked={!unlocked}
-                      onUnlock={() => {
-                        setSelected(inspected);
-                        setUnlocked(true);
-                      }}
-                      onEdit={editCue}
-                      onChangeFile={canRestructure ? () => void changeFile() : undefined}
-                      onProblem={notify}
-                      targetLabel={(id) => label(cues.get(id), id)}
-                      targets={targets}
-                      headerEnd={bottomFold}
-                    />
-                  ) : (
-                    <section className="inspector empty" aria-label="Inspector">
-                      <header className="inspector-head">
-                        <span className="muted">No cue selected</span>
-                        <div className="spacer" />
-                        {bottomFold}
-                      </header>
-                    </section>
-                  )}
-                </div>
-              </>
-            ) : (
-              <button
-                className="strip strip-bottom"
-                onMouseDown={(e) => e.preventDefault()} // keep focus off: Space stays GO
-                onClick={() => changeLayout({ bottomOpen: true })}
-                aria-label="Show the inspector"
-                title="Show the inspector"
-              >
-                <span className="strip-glyph">▴</span>
-                <span>{several ? `${selection.length} cues selected` : "Inspector"}</span>
-                {!several && detail && <span className="muted">{label(cues.get(detail.id), detail.id)}</span>}
-              </button>
+            {layout.bottomOpen && (
+              <Splitter
+                direction="column"
+                panel={bottomRef}
+                min={MIN_BOTTOM}
+                onSize={(px) => changeLayout({ bottomHeight: px })}
+              />
             )}
+            {/* A height of its own, whatever it holds: the cue list never jumps. Folded, its bar stays. */}
+            <div
+              className={layout.bottomOpen ? "bottom" : "bottom folded"}
+              ref={bottomRef}
+              style={layout.bottomOpen ? { height: layout.bottomHeight } : undefined}
+            >
+              <div className="panel-bar">
+                <PanelToggle
+                  open={layout.bottomOpen}
+                  side="bottom"
+                  what="the inspector"
+                  onToggle={() => changeLayout({ bottomOpen: !layout.bottomOpen })}
+                />
+                <h2>Inspector</h2>
+                {!layout.bottomOpen && (
+                  <span className="muted panel-summary">
+                    {several
+                      ? `${selection.length} cues selected`
+                      : detail
+                        ? label(cues.get(detail.id), detail.id)
+                        : "No cue selected"}
+                  </span>
+                )}
+              </div>
+              {layout.bottomOpen &&
+                (several ? (
+                  <section className="inspector selection" aria-label="Selection">
+                    <header className="inspector-head">
+                      <strong>{selection.length} cues selected</strong>
+                    </header>
+                    <p className="muted">
+                      Delete, Move up and down (Alt+↑ ↓), Duplicate (Ctrl+D) and Group (Ctrl+G) act on them all;
+                      drag one of them to move them together. Click a cue to select just it.
+                    </p>
+                  </section>
+                ) : detail ? (
+                  <Inspector
+                    detail={detail}
+                    locked={!unlocked}
+                    onUnlock={() => {
+                      setSelected(inspected);
+                      setUnlocked(true);
+                    }}
+                    onEdit={editCue}
+                    onChangeFile={canRestructure ? () => void changeFile() : undefined}
+                    onProblem={notify}
+                    targetLabel={(id) => label(cues.get(id), id)}
+                    targets={targets}
+                  />
+                ) : (
+                  <section className="inspector empty" aria-label="Inspector">
+                    <p className="muted">No cue selected.</p>
+                  </section>
+                ))}
+            </div>
             </div>
 
             {layout.sideOpen ? (
             <>
             <Splitter direction="row" panel={sideRef} min={MIN_SIDE} onSize={(px) => changeLayout({ sideWidth: px })} />
             <aside className="side" ref={sideRef} style={{ width: layout.sideWidth }}>
-              <div className="side-head">
+              <div className="panel-bar">
+                <PanelToggle
+                  open
+                  side="right"
+                  what="Running and Log"
+                  onToggle={() => changeLayout({ sideOpen: false })}
+                />
                 <h2>Running</h2>
-                <div className="spacer" />
-                <FoldButton side="right" what="Running and Log" onFold={() => changeLayout({ sideOpen: false })} />
               </div>
               {(status?.running ?? []).length === 0 && <p className="muted">Nothing running.</p>}
               {(status?.running ?? []).map((r) => (
@@ -1756,16 +1758,20 @@ export default function App() {
             </aside>
             </>
             ) : (
+              /* Folded: the whole strip is the Show button, its chevron where Hide was. */
               <button
-                className="strip strip-side"
+                className="strip-side"
                 onMouseDown={(e) => e.preventDefault()} // keep focus off: Space stays GO
                 onClick={() => changeLayout({ sideOpen: true })}
-                aria-label="Show Running and Log"
+                aria-expanded={false}
                 title="Show Running and Log"
               >
-                <span className="strip-glyph">◂</span>
+                <span className="panel-toggle as-label">
+                  <Chevron side="right" open={false} />
+                </span>
                 <span className="strip-words">
-                  Running{(status?.running ?? []).length > 0 ? ` · ${(status?.running ?? []).length}` : ""}
+                  Show Running &amp; Log
+                  {(status?.running ?? []).length > 0 ? ` · ${(status?.running ?? []).length} running` : ""}
                 </span>
               </button>
             )}
