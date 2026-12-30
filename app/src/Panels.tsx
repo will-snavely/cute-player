@@ -12,13 +12,24 @@ export interface Layout {
   /** The inspector's height, in pixels. */
   bottomHeight: number;
   bottomOpen: boolean;
+  /** The Log's height under Running, in pixels. */
+  logHeight: number;
+  logOpen: boolean;
 }
 
-export const DEFAULT_LAYOUT: Layout = { sideWidth: 308, sideOpen: true, bottomHeight: 300, bottomOpen: true };
+export const DEFAULT_LAYOUT: Layout = {
+  sideWidth: 308,
+  sideOpen: true,
+  bottomHeight: 300,
+  bottomOpen: true,
+  logHeight: 220,
+  logOpen: true,
+};
 
-/** The smallest a panel is dragged to; the cue list always keeps as much (CSS keeps that). */
+/** The smallest a panel is dragged to; the cue list (and Running) always keep some room (CSS keeps that). */
 export const MIN_SIDE = 220;
 export const MIN_BOTTOM = 150;
+export const MIN_LOG = 90;
 
 function savedLayout(): Layout {
   try {
@@ -30,6 +41,8 @@ function savedLayout(): Layout {
       sideOpen: bool(saved.sideOpen, DEFAULT_LAYOUT.sideOpen),
       bottomHeight: num(saved.bottomHeight, DEFAULT_LAYOUT.bottomHeight, MIN_BOTTOM),
       bottomOpen: bool(saved.bottomOpen, DEFAULT_LAYOUT.bottomOpen),
+      logHeight: num(saved.logHeight, DEFAULT_LAYOUT.logHeight, MIN_LOG),
+      logOpen: bool(saved.logOpen, DEFAULT_LAYOUT.logOpen),
     };
   } catch {
     return DEFAULT_LAYOUT;

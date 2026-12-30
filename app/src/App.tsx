@@ -24,12 +24,14 @@ import {
   type Spot,
   type Status,
 } from "./api";
+import { ColumnHandle, ColumnsMenu, MARK_WIDTH, useColumns } from "./Columns";
 import { DisplayPatchDialog } from "./DisplayPatchDialog";
 import { Inspector } from "./Inspector";
 import { Levels } from "./Levels";
 import { Menu, MenuBar, MenuItem, MenuNote, MenuSeparator } from "./Menu";
-import { Chevron, LockToggle, MIN_BOTTOM, MIN_SIDE, PanelToggle, Splitter, useLayout } from "./Panels";
+import { Chevron, LockToggle, MIN_BOTTOM, MIN_LOG, MIN_SIDE, PanelToggle, Splitter, useLayout } from "./Panels";
 import { PatchDialog } from "./PatchDialog";
+import { ShortcutsDialog } from "./ShortcutsDialog";
 import { ShowSetupDialog } from "./ShowSetupDialog";
 
 const FOLDERS_KEY = "cute-player.media-folders";
@@ -173,9 +175,16 @@ export default function App() {
   const [notices, setNotices] = useState<Notice[]>([]);
   const [log, setLog] = useState<string[]>([]);
   const [showWarnings, setShowWarnings] = useState(true);
+  /** The warnings banner opened to its list (it starts as one line for each show). */
+  const [warningsOpen, setWarningsOpen] = useState(false);
   const [layout, changeLayout] = useLayout();
   const bottomRef = useRef<HTMLDivElement>(null);
   const sideRef = useRef<HTMLElement>(null);
+  const logRef = useRef<HTMLDivElement>(null);
+  const columns = useColumns();
+  /** Where the cue list header was right-clicked: the columns menu, while it's open. */
+  const [columnsMenu, setColumnsMenu] = useState<{ x: number; y: number } | null>(null);
+  const closeColumnsMenu = useCallback(() => setColumnsMenu(null), []);
   const [missing, setMissing] = useState<{ path: string; error: Extract<OpenError, { kind: "missing_media" }> } | null>(
     null,
   );
@@ -183,6 +192,7 @@ export default function App() {
   /** The device shows without a saved patch play on (the last one chosen); null: the system default. */
   const [device, setDevice] = useState<string | null>(() => localStorage.getItem(DEVICE_KEY));
   const [patching, setPatching] = useState(false);
+  const [showingKeys, setShowingKeys] = useState(false);
   const [settingUp, setSettingUp] = useState(false);
   /** The display patch dialog's view, while it's open. */
   const [displayPatching, setDisplayPatching] = useState<DisplayPatchView | null>(null);
@@ -680,6 +690,8 @@ export default function App() {
 
   const list = show?.lists.find((l) => l.id === listId) ?? show?.lists[0] ?? null;
   const warnings = show ? [...show.warnings, ...show.display_warnings] : [];
+  const showPath = show?.path;
+  useEffect(() => setWarningsOpen(false), [showPath]);
   // The engine's playhead for the list shown: null once GO has passed its last
   // cue (end of list, nothing to GO). Only a list it hasn't reported on yet
   // (just opened) shows its first cue meanwhile.
@@ -1418,6 +1430,10 @@ export default function App() {
                   : `${show.displays} display${show.displays === 1 ? "" : "s"}. Reopens any window that was closed.`}
             </MenuNote>
           </Menu>
+
+          <Menu name="Help">
+            <MenuItem onSelect={() => setShowingKeys(true)}>Keyboard shortcuts…</MenuItem>
+          </Menu>
         </MenuBar>
         {show && (
           <div className="showinfo" title={show.changed ? `${show.path} (edited, not saved)` : show.path}>
@@ -1440,6 +1456,18 @@ export default function App() {
         <div className="spacer" />
         {status && <div className="showclock">{clock(status.now)}</div>}
       </header>
+
+      {showingKeys && <ShortcutsDialog onClose={() => setShowingKeys(false)} />}
+
+      {columnsMenu && (
+        <ColumnsMenu
+          at={columnsMenu}
+          hidden={columns.cols.hidden}
+          onToggle={columns.toggle}
+          onReset={columns.reset}
+          onClose={closeColumnsMenu}
+        />
+      )}
 
       {patching && show && (
         <PatchDialog
@@ -1526,9 +1554,6 @@ export default function App() {
             <button className="stopall" onClick={stopAll} title="Stop all (Esc; twice: at once)">
               Stop all
             </button>
-            <div className="keys muted">
-              Space GO · Esc stop all · ↑↓ standby · click a cue to stand it by
-            </div>
           </section>
 
           <nav className="tabs">
@@ -1584,34 +1609,72 @@ export default function App() {
           </nav>
 
           {warnings.length > 0 && showWarnings && (
-            <section className="warnings">
-              <button className="close" onClick={() => setShowWarnings(false)} aria-label="Hide warnings">
-                ×
-              </button>
-              <strong>Before the show</strong>
-              <ul>
-                {warnings.map((w, i) => (
-                  <li key={i}>{w}</li>
-                ))}
-              </ul>
+            // One line until opened, so problems don't push the cue list down.
+            <section className={warningsOpen ? "warnings open" : "warnings"} aria-label="Before the show">
+              <div className="warnings-bar">
+                <button
+                  className="warnings-toggle"
+                  onMouseDown={(e) => e.preventDefault()} // keep focus off: Space stays GO
+                  onClick={() => setWarningsOpen(!warningsOpen)}
+                  aria-expanded={warningsOpen}
+                  title={warningsOpen ? "Hide the problems" : "Show the problems"}
+                >
+                  <span className="warnings-icon" aria-hidden="true">
+                    ⚠
+                  </span>
+                  <strong>
+                    {warnings.length} {warnings.length === 1 ? "problem" : "problems"} before the show
+                  </strong>
+                  {!warningsOpen && <span className="warnings-first">{warnings[0]}</span>}
+                  <Chevron side="bottom" open={!warningsOpen} />
+                </button>
+                <button
+                  className="warnings-close"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => setShowWarnings(false)}
+                  aria-label="Dismiss"
+                  title="Dismiss until the show is opened again"
+                >
+                  ×
+                </button>
+              </div>
+              {warningsOpen && (
+                <ul>
+                  {warnings.map((w, i) => (
+                    <li key={i}>{w}</li>
+                  ))}
+                </ul>
+              )}
             </section>
           )}
 
           <div className="panes">
             <div className="listcol">
             <section className="cuelist">
-              <table>
-                <thead>
+              <table className="cues" style={{ minWidth: columns.minWidth }}>
+                <colgroup>
+                  <col style={{ width: MARK_WIDTH }} />
+                  {columns.shown.map((col) => (
+                    <col key={col.id} style={col.width ? { width: columns.widthOf(col) } : undefined} />
+                  ))}
+                </colgroup>
+                <thead
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    setColumnsMenu({ x: e.clientX, y: e.clientY });
+                  }}
+                  title="Right-click to choose columns; drag a column's edge to size it"
+                >
                   <tr>
                     <th className="mark" />
-                    <th>#</th>
-                    <th>Name</th>
-                    <th>Type</th>
-                    <th>Target</th>
-                    <th className="num">Pre</th>
-                    <th className="num">Length</th>
-                    <th className="num">Post</th>
-                    <th>Continue</th>
+                    {columns.shown.map((col) => (
+                      <th key={col.id} className={col.num ? "num" : undefined} data-col={col.id}>
+                        {col.label}
+                        {col.width ? (
+                          <ColumnHandle width={columns.widthOf(col)} onSize={(px) => columns.resize(col.id, px)} />
+                        ) : null}
+                      </th>
+                    ))}
                   </tr>
                 </thead>
                 <tbody>
@@ -1657,17 +1720,61 @@ export default function App() {
                         }}
                       >
                         <td className="mark">{c.id === playhead ? "▶" : run ? (run.paused ? "❚❚" : "●") : ""}</td>
-                        <td>{c.number}</td>
-                        <td style={{ paddingLeft: `${0.5 + c.depth * 1.25}rem` }}>
-                          {run && run.duration ? <div className="fill" style={{ width: `${fraction * 100}%` }} /> : null}
-                          <span className="name">{c.name || <span className="muted">{c.kind}</span>}</span>
-                        </td>
-                        <td className="muted">{c.kind}</td>
-                        <td className="muted">{c.target ? label(cues.get(c.target), c.target) : ""}</td>
-                        <td className="num">{c.pre_wait ? clock(c.pre_wait) : ""}</td>
-                        <td className="num">{c.duration ? clock(c.duration) : c.duration === null ? "—" : ""}</td>
-                        <td className="num">{c.post_wait ? clock(c.post_wait) : ""}</td>
-                        <td className="muted">{CONTINUE[c.continue]}</td>
+                        {columns.shown.map((col) => {
+                          switch (col.id) {
+                            case "number":
+                              return (
+                                <td key={col.id} data-col={col.id}>
+                                  {c.number}
+                                </td>
+                              );
+                            case "name":
+                              return (
+                                <td key={col.id} data-col={col.id} style={{ paddingLeft: `${0.5 + c.depth * 1.25}rem` }}>
+                                  {run && run.duration ? (
+                                    <div className="fill" style={{ width: `${fraction * 100}%` }} />
+                                  ) : null}
+                                  <span className="name">{c.name || <span className="muted">{c.kind}</span>}</span>
+                                </td>
+                              );
+                            case "type":
+                              return (
+                                <td key={col.id} data-col={col.id} className="muted">
+                                  {c.kind}
+                                </td>
+                              );
+                            case "target":
+                              return (
+                                <td key={col.id} data-col={col.id} className="muted">
+                                  {c.target ? label(cues.get(c.target), c.target) : ""}
+                                </td>
+                              );
+                            case "pre":
+                              return (
+                                <td key={col.id} data-col={col.id} className="num">
+                                  {c.pre_wait ? clock(c.pre_wait) : ""}
+                                </td>
+                              );
+                            case "length":
+                              return (
+                                <td key={col.id} data-col={col.id} className="num">
+                                  {c.duration ? clock(c.duration) : c.duration === null ? "—" : ""}
+                                </td>
+                              );
+                            case "post":
+                              return (
+                                <td key={col.id} data-col={col.id} className="num">
+                                  {c.post_wait ? clock(c.post_wait) : ""}
+                                </td>
+                              );
+                            case "continue":
+                              return (
+                                <td key={col.id} data-col={col.id} className="muted">
+                                  {CONTINUE[c.continue]}
+                                </td>
+                              );
+                          }
+                        })}
                       </tr>
                     );
                   })}
@@ -1750,19 +1857,49 @@ export default function App() {
                 />
                 <h2>Running</h2>
               </div>
-              {(status?.running ?? []).length === 0 && <p className="muted">Nothing running.</p>}
-              {(status?.running ?? []).map((r) => (
-                <RunCard
-                  key={r.cue}
-                  run={r}
-                  cue={cues.get(r.cue)}
-                  call={call}
-                  locked={!unlocked}
-                  onKeep={keepLevels}
-                />
-              ))}
-              <h2>Log</h2>
-              <pre className="log">{log.slice().reverse().join("\n")}</pre>
+              {/* Running and the Log scroll apart: a long log never pushes running cues away. */}
+              <div className="side-running">
+                {(status?.running ?? []).length === 0 && <p className="muted">Nothing running.</p>}
+                {(status?.running ?? []).map((r) => (
+                  <RunCard
+                    key={r.cue}
+                    run={r}
+                    cue={cues.get(r.cue)}
+                    call={call}
+                    locked={!unlocked}
+                    onKeep={keepLevels}
+                  />
+                ))}
+              </div>
+              {layout.logOpen && (
+                <Splitter direction="column" panel={logRef} min={MIN_LOG} onSize={(px) => changeLayout({ logHeight: px })} />
+              )}
+              <div
+                className={layout.logOpen ? "side-log" : "side-log folded"}
+                ref={logRef}
+                style={layout.logOpen ? { height: layout.logHeight } : undefined}
+              >
+                <div className="panel-bar">
+                  <PanelToggle
+                    open={layout.logOpen}
+                    side="bottom"
+                    what="the log"
+                    onToggle={() => changeLayout({ logOpen: !layout.logOpen })}
+                  />
+                  <h2>Log</h2>
+                  <div className="spacer" />
+                  <button
+                    className="log-clear"
+                    onMouseDown={(e) => e.preventDefault()} // keep focus off: Space stays GO
+                    onClick={() => setLog([])}
+                    disabled={log.length === 0}
+                    title="Clear the log"
+                  >
+                    Clear
+                  </button>
+                </div>
+                {layout.logOpen && <pre className="log">{log.slice().reverse().join("\n")}</pre>}
+              </div>
             </aside>
             </>
             ) : (
