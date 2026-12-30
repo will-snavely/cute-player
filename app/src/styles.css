@@ -745,6 +745,10 @@ tr.inspected td {
   padding: 0.1rem 0.5rem;
   font-size: 0.8rem;
 }
+/* Its room kept while locked, so unlocking doesn't move anything. */
+.inspector-file .change-file.held {
+  visibility: hidden;
+}
 
 /* Moving cues by dragging (unlocked, nothing running). */
 tr.movable {

@@ -244,20 +244,23 @@ export function Inspector({
                 {detail.sound && (
                   <span className="muted">
                     {" · "}
-                    {detail.sound.file_channels ? `${detail.sound.file_channels} channels` : "channels unknown"}
+                    {detail.sound.file_channels
+                      ? `${detail.sound.file_channels} channel${detail.sound.file_channels === 1 ? "" : "s"}`
+                      : "channels unknown"}
                   </span>
                 )}
-                {!locked && (
-                  <button
-                    className="quiet change-file"
-                    disabled={!onChangeFile}
-                    onMouseDown={(e) => e.preventDefault()} // keep focus off: Space stays GO
-                    onClick={onChangeFile}
-                    title={onChangeFile ? "Choose another file for this cue" : "Stop the show to change the file"}
-                  >
-                    Change…
-                  </button>
-                )}
+                {/* Always laid out, only hidden while locked: unlocking mustn't move the row. */}
+                <button
+                  className={locked ? "quiet change-file held" : "quiet change-file"}
+                  disabled={locked || !onChangeFile}
+                  aria-hidden={locked}
+                  tabIndex={locked ? -1 : undefined}
+                  onMouseDown={(e) => e.preventDefault()} // keep focus off: Space stays GO
+                  onClick={onChangeFile}
+                  title={onChangeFile ? "Choose another file for this cue" : "Stop the show to change the file"}
+                >
+                  Change…
+                </button>
               </div>
             )}
             {(detail.wait !== null || detail.group_mode !== null) && (
