@@ -207,6 +207,29 @@ fn change_file(control: State<'_, Control>, cue: String, file: String) -> Result
     ask_edit(&control, control::Change::File { cue, file })
 }
 
+/// Add an empty cue list, last (the view's `added_list`). Not while cues run.
+#[tauri::command(async)]
+fn add_list(control: State<'_, Control>) -> Result<EditView, String> {
+    ask_edit(&control, control::Change::AddList)
+}
+
+/// Name a cue list (blank: no name).
+#[tauri::command(async)]
+fn rename_list(
+    control: State<'_, Control>,
+    list: String,
+    name: String,
+) -> Result<EditView, String> {
+    ask_edit(&control, control::Change::RenameList { list, name })
+}
+
+/// Delete a cue list with its cues; refused for the last list, while cues
+/// elsewhere point at its cues, or while cues run.
+#[tauri::command(async)]
+fn delete_list(control: State<'_, Control>, list: String) -> Result<EditView, String> {
+    ask_edit(&control, control::Change::DeleteList(list))
+}
+
 #[tauri::command(async)]
 fn undo_edit(control: State<'_, Control>) -> Result<EditView, String> {
     ask_edit(&control, control::Change::Undo)
@@ -460,6 +483,9 @@ fn main() {
             ungroup_cue,
             duplicate_cue,
             change_file,
+            add_list,
+            rename_list,
+            delete_list,
             undo_edit,
             redo_edit,
             save_show,

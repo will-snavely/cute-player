@@ -272,7 +272,13 @@ Open a show (or drop it on the window), and run it:
   or trigger inside a copied group points at the copies. **Ctrl+G** puts
   the selected cue in a new group, **Ctrl+Shift+G** replaces a group with
   its cues. **Change…** by the file in the Basics tab gives a media cue
-  another file (its `source` and `sha256`, about the old file, go). These
+  another file (its `source` and `sha256`, about the old file, go).
+  **Cue lists** have a tab each: with the lock off, **+** (or Cue → New cue
+  list) adds an empty one, last, and names it as you type; double-click a
+  tab (or Cue → Rename cue list) to rename one, which works while cues run.
+  Cue → Delete cue list… deletes the list shown with its cues, after
+  asking; not the show's last list, nor one whose cues others point at
+  (the message names them). These (but renaming)
   need the lock off and nothing running; the show is reopened on its
   devices with the new cues, standby kept (or moved on to the next cue if
   its own went). A running cue plays on as it

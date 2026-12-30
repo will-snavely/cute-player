@@ -124,6 +124,15 @@ pub enum Change {
         cue: String,
         file: String,
     },
+    /// Add an empty cue list, last, named `List N` (the view's `added_list`).
+    AddList,
+    /// Name a cue list (blank: no name).
+    RenameList {
+        list: String,
+        name: String,
+    },
+    /// Delete a cue list with its cues. Not while cues run.
+    DeleteList(String),
     Undo,
     Redo,
 }
@@ -163,6 +172,8 @@ pub struct EditView {
     pub can_redo: bool,
     /// The cue just added, to select.
     pub added: Option<String>,
+    /// The cue list the edit made (to show it).
+    pub added_list: Option<String>,
     /// The show as reopened, when the edit reopened it (its interfaces,
     /// patch and warnings may have changed with its setup).
     pub reopened: Option<Box<ShowView>>,
@@ -649,6 +660,7 @@ fn edited(
     let current = live.as_mut().ok_or("no show is open")?;
     let displays_before = display_ids(&current.runner.engine.show);
     let mut added = None;
+    let mut added_list = None;
     let undoing = matches!(change, Change::Undo);
     let edit = match change {
         Change::Edit(edit) => Some(edit),
@@ -707,6 +719,19 @@ fn edited(
                 file: show_file_path(file, &current.source, show),
             })
         }
+        Change::AddList => {
+            let id = edit::new_id();
+            let name = next_list_name(current.editing.doc.show());
+            added_list = Some(id.clone());
+            Some(Edit::AddList {
+                list: edit::new_list(&id, &name),
+            })
+        }
+        Change::RenameList { ref list, ref name } => Some(Edit::ListName {
+            list: list.clone(),
+            name: Some(name.clone()),
+        }),
+        Change::DeleteList(ref list) => Some(Edit::DeleteList { list: list.clone() }),
         Change::Undo | Change::Redo => None,
     };
     let reopened = match edit {
@@ -751,9 +776,18 @@ fn edited(
     send_events(app, &events);
     let mut view = edit_view(current);
     view.added = added;
+    view.added_list = added_list;
     view.reopened = reopened.map(Box::new);
     view.display_renames = renamed(&displays_before, &display_ids(&current.runner.engine.show));
     Ok(view)
+}
+
+/// A new list's name: `List N`, the first not taken from the next number on.
+fn next_list_name(show: &Show) -> String {
+    (show.cue_lists.len() + 1..)
+        .map(|n| format!("List {n}"))
+        .find(|name| !show.cue_lists.iter().any(|l| &l.name == name))
+        .expect("some number is free")
 }
 
 /// Play an edited show: in the running engine when its cues are the same
@@ -788,7 +822,7 @@ fn take_show(
         } else if refolder {
             "stop the show before changing its media folder"
         } else if refiled.is_empty() {
-            "stop the show before adding, moving or deleting cues"
+            "stop the show before adding, moving or deleting cues or cue lists"
         } else {
             "stop the show before changing a cue's file"
         }
@@ -1078,6 +1112,7 @@ fn edit_view(live: &Live) -> EditView {
         can_undo: doc.can_undo(),
         can_redo: doc.can_redo(),
         added: None,
+        added_list: None,
         reopened: None,
         display_renames: Vec::new(),
     }

@@ -9,6 +9,12 @@ a release turns that section into its version's notes (see RELEASING.md).
 
 ## [Unreleased]
 
+### Added
+- Cue lists can be added, renamed and deleted: a **+** tab and
+  double-click to rename (the list tabs now always show), or the Cue menu.
+  Deleting a list takes its cues (undo brings them back); the last list,
+  or one whose cues others point at, isn't deleted.
+
 ### Changed
 - Long sounds (over 30 seconds) stream from disk as they play instead of
   being decoded into memory whole: shows with long music or show tracks
@@ -16,6 +22,10 @@ a release turns that section into its version's notes (see RELEASING.md).
   memory, so a GO starts at once. Rendering still decodes everything.
   The limit can be changed on each computer: Audio ▸ Stream sounds longer
   than (10 s to 5 min, or never), or `cute-player run --stream-over`.
+
+### Fixed
+- With several cue lists, a cue added while another list's cue was still
+  selected went into that other list; it now goes in the list shown.
 
 ## [0.2.0] - 2026-12-29
 

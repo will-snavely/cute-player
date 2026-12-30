@@ -187,6 +187,8 @@ export interface EditView {
   can_redo: boolean;
   /** The cue just added (add_cue), to select. */
   added?: string | null;
+  /** The cue list just added (add_list), to show. */
+  added_list?: string | null;
   /** The show as reopened, when the edit reopened it (a setup change): its interfaces, patch, warnings. */
   reopened?: ShowView | null;
   /** Displays renamed, [old, new]: their saved places move with them. */
@@ -465,6 +467,13 @@ export const player = {
     invoke<EditView>("add_cue", { list, after, kind, file }),
   /** Delete a cue (a group with its cues); refused while others point at it, or while cues run. */
   deleteCue: (cue: string) => invoke<EditView>("delete_cue", { cue }),
+  /** Add an empty cue list, last, named "List N" (the view's added_list). Not while cues run. */
+  addList: () => invoke<EditView>("add_list"),
+  /** Name a cue list (blank: no name). */
+  renameList: (list: string, name: string) => invoke<EditView>("rename_list", { list, name }),
+  /** Delete a cue list with its cues; refused for the last list, while cues elsewhere
+   * point at its cues, or while cues run. */
+  deleteList: (list: string) => invoke<EditView>("delete_list", { list }),
   /** Move a cue (a group with its cues): just before or after another, or last in a group. */
   moveCue: (cue: string, to: Spot) => invoke<EditView>("move_cue", { cue, to }),
   /** Move Up (or Down): past the next cue at its level, or out of its group. */
