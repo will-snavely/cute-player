@@ -680,7 +680,11 @@ export default function App() {
 
   const list = show?.lists.find((l) => l.id === listId) ?? show?.lists[0] ?? null;
   const warnings = show ? [...show.warnings, ...show.display_warnings] : [];
-  const playhead = list ? (status?.playheads.find(([l]) => l === list.id)?.[1] ?? list.cues[0]?.id ?? null) : null;
+  // The engine's playhead for the list shown: null once GO has passed its last
+  // cue (end of list, nothing to GO). Only a list it hasn't reported on yet
+  // (just opened) shows its first cue meanwhile.
+  const reported = list ? status?.playheads.find(([l]) => l === list.id) : undefined;
+  const playhead = list ? (reported ? reported[1] : (list.cues[0]?.id ?? null)) : null;
   const running = new Map<string, Run>((status?.running ?? []).map((r) => [r.cue, r]));
   const call = useCallback((p: Promise<void>) => void p.catch((e) => notify(errorText(e))), [notify]);
   const anythingRunning = (status?.running.length ?? 0) > 0;
@@ -692,7 +696,8 @@ export default function App() {
     (by: number) => {
       if (!list || list.cues.length === 0) return;
       const i = list.cues.findIndex((c) => c.id === playhead);
-      const next = i < 0 ? 0 : Math.min(list.cues.length - 1, Math.max(0, i + by));
+      // From the end of the list, ↓ starts again at the top and ↑ steps back to the last cue.
+      const next = i < 0 ? (by > 0 ? 0 : list.cues.length - 1) : Math.min(list.cues.length - 1, Math.max(0, i + by));
       setSelected(list.cues[next].id);
       setPicked([]);
       anchor.current = list.cues[next].id;
@@ -1725,7 +1730,7 @@ export default function App() {
                     targets={targets}
                   />
                 ) : (
-                  <section className="inspector empty" aria-label="Inspector">
+                  <section className="inspector no-cue" aria-label="Inspector">
                     <p className="muted">No cue selected.</p>
                   </section>
                 ))}

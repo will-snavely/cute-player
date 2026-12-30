@@ -21,6 +21,11 @@ a release turns that section into its version's notes (see RELEASING.md).
   unlocks (Locked / Editing), always in the same place; the Edit menu item
   reads Unlock editing or Lock editing to match.
 
+### Fixed
+- After the last cue, the GO button showed the first cue as standing by
+  while GO did nothing. It now says end of list; ↓ (or clicking a cue)
+  stands a cue by again, and ↑ steps back to the last cue.
+
 ## [0.3.0] - 2026-12-30
 
 ### Added

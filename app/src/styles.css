@@ -558,7 +558,7 @@ tr.inspected td {
 }
 /* Several cues selected, or none: a line where the inspector was. */
 .inspector.selection p,
-.inspector.empty p {
+.inspector.no-cue p {
   margin: 0;
 }
 .inspector-head {
