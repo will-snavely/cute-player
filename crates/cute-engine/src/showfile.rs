@@ -122,6 +122,54 @@ impl ShowFile {
     }
 }
 
+/// A blank show, as cute's editor starts one: `cute: 1`, a title, and one
+/// empty cue list "Main".
+pub fn blank_show(title: &str) -> Value {
+    let mut m = serde_yaml_ng::Mapping::new();
+    m.insert("cute".into(), 1.into());
+    m.insert("title".into(), title.into());
+    m.insert(
+        "cue_lists".into(),
+        Value::Sequence(vec![crate::edit::new_list(&crate::edit::new_id(), "Main")]),
+    );
+    Value::Mapping(m)
+}
+
+/// Write a new blank show at `path`, titled after the file's name. A file
+/// already there (the save dialog asked first) is kept as its `.bak`.
+pub fn create(path: &Path) -> Result<(), String> {
+    let title = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Untitled show".to_string());
+    let text = to_text(&blank_show(&title), is_json(path))?;
+    let fail = |what: &str, e: std::io::Error| format!("{what} {}: {e}", path.display());
+    if path.exists() {
+        let mut name = path.file_name().unwrap_or_default().to_os_string();
+        name.push(".bak");
+        std::fs::copy(path, path.with_file_name(name))
+            .map_err(|e| fail("couldn't keep a copy of", e))?;
+    }
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".saving");
+    let temp = path.with_file_name(name);
+    let written = (|| {
+        let mut f = std::fs::File::create(&temp)?;
+        f.write_all(text.as_bytes())?;
+        f.sync_all()
+    })();
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&temp);
+        return Err(fail("couldn't write", e));
+    }
+    if let Err(e) = std::fs::rename(&temp, path) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(fail("couldn't write", e));
+    }
+    Ok(())
+}
+
 fn is_json(path: &Path) -> bool {
     path.extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("json"))
@@ -446,5 +494,37 @@ cue_lists:
         file.save(&mut doc, false).unwrap();
         assert!(bak().contains("Macbeth"));
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_new_show_is_blank_and_opens() {
+        let dir = std::env::temp_dir().join(format!("cute-showfile-new-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Spring concert.yaml");
+        create(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.starts_with("cute: 1\ntitle: Spring concert\ncue_lists:\n- id: "),
+            "{text}"
+        );
+        assert!(text.contains("  name: Main\n  cues: []\n"), "{text}");
+        let (_, doc) = ShowFile::read(&path).unwrap();
+        let show = doc.show();
+        assert_eq!(show.title, "Spring concert");
+        assert_eq!(show.cue_lists.len(), 1);
+        assert!(show.cue_lists[0].cues.is_empty());
+
+        // Over a file the dialog said to replace: it's kept as the .bak.
+        std::fs::write(&path, SHOW).unwrap();
+        create(&path).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("Spring concert.yaml.bak")).unwrap(),
+            SHOW
+        );
+        let json = dir.join("Other.json");
+        create(&json).unwrap();
+        let (_, doc) = ShowFile::read(&json).unwrap();
+        assert_eq!(doc.show().title, "Other");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

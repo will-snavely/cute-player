@@ -266,6 +266,10 @@ code {
   justify-content: center;
   gap: 0.5rem;
 }
+.empty-actions {
+  display: flex;
+  gap: 0.5rem;
+}
 
 .stage {
   flex: 1;
@@ -344,6 +348,17 @@ code {
   background: var(--panel-2);
   color: var(--text);
   box-shadow: inset 0 2px 0 var(--accent);
+}
+/* Renaming a cue list in its tab; adding one. */
+.tabs .tab-rename {
+  width: 12rem;
+  background: var(--panel-2);
+  color: var(--text);
+  box-shadow: inset 0 2px 0 var(--accent);
+}
+.tabs .tab-add {
+  min-width: 2.2rem;
+  font-weight: 600;
 }
 
 .warnings {

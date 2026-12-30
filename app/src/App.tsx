@@ -339,11 +339,12 @@ export default function App() {
 
   /**
    * Open a show. `folder`: the media folder to use; undefined means the one
-   * last used with this show, if any.
+   * last used with this show, if any. `settled`: unsaved edits were already
+   * dealt with. Whether the show opened.
    */
   const load = useCallback(
-    async (path: string, folder?: string | null) => {
-      if (!(await settleEdits())) return;
+    async (path: string, folder?: string | null, settled = false): Promise<boolean> => {
+      if (!settled && !(await settleEdits())) return false;
       const remembered = mediaFolders()[path] ?? null;
       const media = folder === undefined ? remembered : folder;
       setOpening(path);
@@ -418,10 +419,12 @@ export default function App() {
             else setDisplayPatching(displays);
           }
         }
+        return true;
       } catch (e) {
         const err = e as OpenError;
         if (err && typeof err === "object" && err.kind === "missing_media") setMissing({ path, error: err });
         else notify(errorText(e));
+        return false;
       } finally {
         setOpening(null);
       }
@@ -627,6 +630,26 @@ export default function App() {
     if (typeof path === "string") await load(path);
   }, [load]);
 
+  // A new blank show (one empty list "Main", titled after the file), opened
+  // with editing unlocked.
+  const newShow = useCallback(async () => {
+    if (!(await settleEdits())) return;
+    let path = await saveDialog({
+      title: "New show",
+      defaultPath: "New show.yaml",
+      filters: [{ name: "cute show", extensions: ["yaml", "yml", "json"] }],
+    });
+    if (typeof path !== "string") return;
+    if (!/\.(ya?ml|json)$/i.test(path)) path += ".yaml";
+    try {
+      await player.newShow(path);
+    } catch (e) {
+      notify(`The new show wasn't made: ${errorText(e)}`);
+      return;
+    }
+    if (await load(path, null, true)) setUnlocked(true);
+  }, [load, notify, settleEdits]);
+
   // A show named on the command line. (Strict mode runs effects twice in dev: once is enough.)
   const askedInitial = useRef(false);
   useEffect(() => {
@@ -727,8 +750,10 @@ export default function App() {
   const standbyRow = playhead ? cues.get(playhead) : undefined;
 
   // The inspector's cue: locked, the standby cue; editing, the one clicked or
-  // moved to last (so a GO doesn't take it away mid-edit).
-  const inspected = unlocked && selected && cues.has(selected) ? selected : playhead;
+  // moved to last (so a GO doesn't take it away mid-edit), if it's in the
+  // list shown (a cue added there goes after it, so it must be).
+  const selectedHere = !!selected && !!list?.cues.some((c) => c.id === selected);
+  const inspected = unlocked && selectedHere ? selected : playhead;
   const lists = show?.lists;
   useEffect(() => {
     if (!inspected || !lists) {
@@ -926,6 +951,52 @@ export default function App() {
       .catch((e) => notify(`Not deleted: ${errorText(e)}`));
   }, [inspected, edited, notify]);
 
+  // Cue lists: adding and deleting reopen the show (nothing running);
+  // renaming doesn't, so it's allowed whenever editing is unlocked.
+  /** The list whose tab is being renamed. */
+  const [renamingList, setRenamingList] = useState<string | null>(null);
+  const renameCancelled = useRef(false);
+  const addList = useCallback(() => {
+    void player
+      .addList()
+      .then((view) => {
+        edited(view);
+        if (view.added_list) {
+          setListId(view.added_list);
+          setRenamingList(view.added_list);
+        }
+      })
+      .catch((e) => notify(`No list added: ${errorText(e)}`));
+  }, [edited, notify]);
+  const renameList = useCallback(
+    (id: string, name: string) => {
+      setRenamingList(null);
+      const before = showRef.current?.lists.find((l) => l.id === id);
+      if (!before || before.name === name.trim()) return;
+      void player
+        .renameList(id, name)
+        .then(edited)
+        .catch((e) => notify(`Not renamed: ${errorText(e)}`));
+    },
+    [edited, notify],
+  );
+  const deleteList = useCallback(async () => {
+    if (!list) return;
+    const shown = list.name ? `“${list.name}”` : "this cue list";
+    const count = (list.cues ?? []).filter((c) => c.depth === 0).length;
+    const answer = await message(
+      count > 0
+        ? `Delete ${shown} and its ${count} cue${count === 1 ? "" : "s"}? Undo brings them back.`
+        : `Delete ${shown}? Undo brings it back.`,
+      { title: "Delete cue list", kind: "warning", buttons: { ok: "Delete", cancel: "Cancel" } },
+    );
+    if (answer !== "Delete" && answer !== "Ok") return;
+    void player
+      .deleteList(list.id)
+      .then(edited)
+      .catch((e) => notify(`Not deleted: ${errorText(e)}`));
+  }, [list, edited, notify]);
+
   // Outside fields: Delete deletes the selected cue (undo brings it back),
   // Alt+↑ ↓ move it, Ctrl+D duplicates it, Ctrl+G groups it, Ctrl+Shift+G
   // ungroups it.
@@ -960,6 +1031,9 @@ export default function App() {
         </h1>
         <MenuBar>
           <Menu name="Show">
+            <MenuItem onSelect={() => void newShow()} disabled={opening !== null}>
+              New show…
+            </MenuItem>
             <MenuItem onSelect={() => void chooseFile()} disabled={opening !== null} shortcut="Ctrl+O">
               Open show…
             </MenuItem>
@@ -1086,6 +1160,24 @@ export default function App() {
             <MenuSeparator />
             <MenuItem disabled={!canRestructure || !inspected} onSelect={deleteCue} shortcut="Delete">
               Delete cue
+            </MenuItem>
+            <MenuSeparator />
+            <MenuItem disabled={!canRestructure} onSelect={addList} title="Add an empty cue list, last">
+              New cue list
+            </MenuItem>
+            <MenuItem
+              disabled={!show || !unlocked || !list}
+              onSelect={() => list && setRenamingList(list.id)}
+              title="Rename the cue list shown (or double-click its tab)"
+            >
+              Rename cue list
+            </MenuItem>
+            <MenuItem
+              disabled={!canRestructure || !list || (show?.lists.length ?? 0) < 2}
+              onSelect={() => void deleteList()}
+              title={(show?.lists.length ?? 0) < 2 ? "A show needs a cue list" : "Delete the cue list shown, with its cues"}
+            >
+              Delete cue list…
             </MenuItem>
           </Menu>
 
@@ -1315,9 +1407,12 @@ export default function App() {
         <main className="empty">
           <img src="./logo-64.png" alt="" width={64} height={64} />
           <p>Open a cute show (.yaml, .yml or .json), or drop one on this window.</p>
-          <button className="primary" onClick={chooseFile}>
-            Open show…
-          </button>
+          <div className="empty-actions">
+            <button className="primary" onClick={chooseFile}>
+              Open show…
+            </button>
+            <button onClick={() => void newShow()}>New show…</button>
+          </div>
         </main>
       )}
 
@@ -1336,15 +1431,54 @@ export default function App() {
             </div>
           </section>
 
-          {show.lists.length > 1 && (
-            <nav className="tabs">
-              {show.lists.map((l) => (
-                <button key={l.id} className={l.id === list.id ? "tab active" : "tab"} onClick={() => setListId(l.id)}>
+          <nav className="tabs">
+            {show.lists.map((l) =>
+              renamingList === l.id ? (
+                <input
+                  key={l.id}
+                  className="tab tab-rename"
+                  aria-label="Cue list name"
+                  defaultValue={l.name}
+                  placeholder={l.id}
+                  autoFocus
+                  onFocus={(e) => e.currentTarget.select()}
+                  onBlur={(e) => {
+                    if (renameCancelled.current) {
+                      renameCancelled.current = false;
+                      setRenamingList(null);
+                    } else renameList(l.id, e.currentTarget.value);
+                  }}
+                  onKeyDown={(e) => {
+                    // Escape also stops the show, as it does from any field.
+                    if (e.key === "Escape") renameCancelled.current = true;
+                    if (e.key === "Enter" || e.key === "Escape") e.currentTarget.blur();
+                  }}
+                />
+              ) : (
+                <button
+                  key={l.id}
+                  data-list={l.id}
+                  className={l.id === list.id ? "tab active" : "tab"}
+                  onClick={() => setListId(l.id)}
+                  onDoubleClick={() => unlocked && setRenamingList(l.id)}
+                  title={unlocked ? "Double-click to rename" : undefined}
+                >
                   {l.name || l.id}
                 </button>
-              ))}
-            </nav>
-          )}
+              ),
+            )}
+            {unlocked && (
+              <button
+                className="tab tab-add"
+                onClick={addList}
+                disabled={!canRestructure}
+                aria-label="New cue list"
+                title={canRestructure ? "New cue list" : "Stop the show to add a cue list"}
+              >
+                +
+              </button>
+            )}
+          </nav>
 
           {warnings.length > 0 && showWarnings && (
             <section className="warnings">

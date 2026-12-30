@@ -272,7 +272,13 @@ Open a show (or drop it on the window), and run it:
   or trigger inside a copied group points at the copies. **Ctrl+G** puts
   the selected cue in a new group, **Ctrl+Shift+G** replaces a group with
   its cues. **Change…** by the file in the Basics tab gives a media cue
-  another file (its `source` and `sha256`, about the old file, go). These
+  another file (its `source` and `sha256`, about the old file, go).
+  **Cue lists** have a tab each: with the lock off, **+** (or Cue → New cue
+  list) adds an empty one, last, and names it as you type; double-click a
+  tab (or Cue → Rename cue list) to rename one, which works while cues run.
+  Cue → Delete cue list… deletes the list shown with its cues, after
+  asking; not the show's last list, nor one whose cues others point at
+  (the message names them). These (but renaming)
   need the lock off and nothing running; the show is reopened on its
   devices with the new cues, standby kept (or moved on to the next cue if
   its own went). A running cue plays on as it
@@ -280,6 +286,11 @@ Open a show (or drop it on the window), and run it:
   and redone (also after changing the device patch), and a dot by the show's
   title marks unsaved ones; opening another show, reloading, closing or
   quitting asks to save them first.
+- **New show:** **Show → New show…** (or the button on the start screen)
+  asks where to save it, writes a blank show (one empty cue list "Main",
+  titled after the file) and opens it with editing unlocked, ready for
+  cues. Its sounds play on this computer's default output until outputs
+  are added in Show setup.
 - **Show setup** (Edit → Show setup…) edits the show's own settings, behind
   the same lock: its title and media folder, its **audio outputs** (id,
   name, channels as a count or names) and **audio devices** (id, the

@@ -9,7 +9,7 @@
 
 use crate::setup;
 pub use crate::setup::Part;
-use crate::show::{Cue, CueKind, Matrix, Show, Trigger};
+use crate::show::{Cue, CueKind, CueList, Matrix, Show, Trigger};
 use serde_yaml_ng::{Mapping, Value};
 use std::fmt;
 
@@ -86,6 +86,13 @@ pub enum Edit {
     DeletePart { part: Part, id: String },
     /// Move an output or device one place up or down.
     MovePart { part: Part, id: String, up: bool },
+    /// Add a cue list (its whole mapping: id, name, cues), last.
+    AddList { list: Value },
+    /// Set a cue list's name; None (or blank) removes it.
+    ListName { list: String, name: Option<String> },
+    /// Delete a cue list with its cues. Refused for the show's last list,
+    /// and while cues in other lists point at its cues, naming them.
+    DeleteList { list: String },
 }
 
 /// Where a moved cue goes: just before or after another cue, at that
@@ -107,6 +114,8 @@ impl Edit {
                 | Edit::Move { .. }
                 | Edit::Group { .. }
                 | Edit::Ungroup { .. }
+                | Edit::AddList { .. }
+                | Edit::DeleteList { .. }
         )
     }
 
@@ -563,6 +572,77 @@ pub fn apply(doc: &mut Value, show: &Show, edit: &Edit) -> Result<()> {
         } => setup::field(doc, show, *part, id, path, value.as_ref()),
         Edit::DeletePart { part, id } => setup::delete(doc, show, *part, id),
         Edit::MovePart { part, id, up } => setup::move_part(doc, *part, id, *up),
+        Edit::AddList { list } => {
+            if !list.is_mapping() {
+                return Err(EditError("a cue list is a mapping".into()));
+            }
+            lists_mut(doc)?.push(list.clone());
+            Ok(())
+        }
+        Edit::ListName { list, name } => {
+            let i = list_index(show, list)?;
+            let map = lists_mut(doc)?
+                .get_mut(i)
+                .and_then(Value::as_mapping_mut)
+                .ok_or_else(|| lost(list))?;
+            let path = ["name".to_string()];
+            match name.as_deref().map(str::trim) {
+                Some(name) if !name.is_empty() => set_in(map, &path, name.into(), list),
+                _ => {
+                    remove_in(map, &path);
+                    Ok(())
+                }
+            }
+        }
+        Edit::DeleteList { list } => {
+            let i = list_index(show, list)?;
+            let found = &show.cue_lists[i];
+            let label = list_label(found);
+            if show.cue_lists.len() == 1 {
+                return Err(EditError(format!(
+                    "{label} can't be deleted: a show needs a cue list"
+                )));
+            }
+            let mut inside = vec![found.id.as_str()];
+            for cue in &found.cues {
+                ids_in(cue, &mut inside);
+            }
+            refuse_pointers(show, &label, &inside, "deleted")?;
+            lists_mut(doc)?.remove(i);
+            Ok(())
+        }
+    }
+}
+
+/// A cue list as the operator knows it: by its name, else its id.
+pub fn list_label(list: &CueList) -> String {
+    if list.name.is_empty() {
+        format!("cue list '{}'", list.id)
+    } else {
+        format!("cue list \"{}\"", list.name)
+    }
+}
+
+/// Where a cue list is in the show (the document has its lists in the same order).
+fn list_index(show: &Show, id: &str) -> Result<usize> {
+    show.cue_lists
+        .iter()
+        .position(|l| l.id == id)
+        .ok_or_else(|| EditError(format!("no cue list {id:?}")))
+}
+
+/// The document's cue lists (made, if it has none).
+fn lists_mut(doc: &mut Value) -> Result<&mut Vec<Value>> {
+    let map = doc
+        .as_mapping_mut()
+        .ok_or_else(|| EditError("the show file isn't a mapping".into()))?;
+    let key = key_of(map, "cue_lists").unwrap_or_else(|| Value::String("cue_lists".into()));
+    match map
+        .entry(key)
+        .or_insert_with(|| Value::Sequence(Vec::new()))
+    {
+        Value::Sequence(lists) => Ok(lists),
+        _ => Err(EditError("the show's cue_lists isn't a list".into())),
     }
 }
 
@@ -706,6 +786,12 @@ fn target_of(cue: &Cue) -> Option<&String> {
 /// Refuse to `what` (delete, ungroup) `cue` while cues other than `inside`
 /// point at any of `inside`, by target or trigger, naming them.
 fn refuse_if_pointed_at(show: &Show, cue: &Cue, inside: &[&str], what: &str) -> Result<()> {
+    refuse_pointers(show, &cue.label(), inside, what)
+}
+
+/// Refuse to `what` the thing called `label` while cues other than
+/// `inside` point at any of `inside`, naming them.
+fn refuse_pointers(show: &Show, label: &str, inside: &[&str], what: &str) -> Result<()> {
     let pointing: Vec<String> = show
         .walk()
         .into_iter()
@@ -724,8 +810,7 @@ fn refuse_if_pointed_at(show: &Show, cue: &Cue, inside: &[&str], what: &str) -> 
     }
     let one = pointing.len() == 1;
     Err(EditError(format!(
-        "{} can't be {what}: {} {} at it. Retarget or delete {} first.",
-        cue.label(),
+        "{label} can't be {what}: {} {} at it. Retarget or delete {} first.",
         pointing.join(", "),
         if one { "points" } else { "point" },
         if one { "that" } else { "those" },
@@ -981,6 +1066,17 @@ pub fn new_id() -> String {
         &hex[16..20],
         &hex[20..]
     )
+}
+
+/// A new cue list's mapping: id, name, no cues.
+pub fn new_list(id: &str, name: &str) -> Value {
+    let mut m = Mapping::new();
+    m.insert("id".into(), id.into());
+    if !name.is_empty() {
+        m.insert("name".into(), name.into());
+    }
+    m.insert("cues".into(), Value::Sequence(Vec::new()));
+    Value::Mapping(m)
 }
 
 /// A new cue's mapping as cute writes one: type, id, then number, file,
@@ -1337,6 +1433,121 @@ cue_lists: [{id: main, cues: [
         d.undo();
         d.undo();
         assert_eq!(ids(d.show()), ["a", "g", "inner"]);
+    }
+
+    #[test]
+    fn cue_lists_are_added_renamed_and_deleted() {
+        let mut d = Document::parse(
+            "cute: 1
+cue_lists: [{id: main, cues: [{type: memo, id: a, number: 1}]}]",
+        )
+        .unwrap();
+        let lists = |d: &Document| -> Vec<(String, String, usize)> {
+            d.show()
+                .cue_lists
+                .iter()
+                .map(|l| (l.id.clone(), l.name.clone(), l.cues.len()))
+                .collect()
+        };
+        // A new list, empty, last; then a cue in it.
+        d.apply(&Edit::AddList {
+            list: new_list("songs", "Songs"),
+        })
+        .unwrap();
+        d.apply(&Edit::Insert {
+            list: "songs".into(),
+            after: None,
+            cue: new_cue("memo", "s1", "1", None, None),
+        })
+        .unwrap();
+        assert_eq!(
+            lists(&d),
+            [
+                ("main".into(), "".into(), 1),
+                ("songs".into(), "Songs".into(), 1)
+            ]
+        );
+        // An id a cue has already is refused (ids are shared).
+        let err = d
+            .apply(&Edit::AddList {
+                list: new_list("a", "Again"),
+            })
+            .unwrap_err();
+        assert!(err.0.contains("\"a\""), "{err}");
+        // Renamed (trimmed); blank removes the name.
+        d.apply(&Edit::ListName {
+            list: "songs".into(),
+            name: Some("  Act 2 ".into()),
+        })
+        .unwrap();
+        assert_eq!(d.show().cue_lists[1].name, "Act 2");
+        assert_eq!(d.value()["cue_lists"][1]["name"], "Act 2");
+        d.apply(&Edit::ListName {
+            list: "main".into(),
+            name: Some(" ".into()),
+        })
+        .unwrap();
+        assert!(d.value()["cue_lists"][0].get("name").is_none());
+        // Deleted with its cues; undo brings them back.
+        d.apply(&Edit::DeleteList {
+            list: "songs".into(),
+        })
+        .unwrap();
+        assert_eq!(lists(&d), [("main".into(), "".into(), 1)]);
+        d.undo();
+        assert_eq!(lists(&d)[1], ("songs".into(), "Act 2".into(), 1));
+        // Not the last list.
+        d.apply(&Edit::DeleteList {
+            list: "songs".into(),
+        })
+        .unwrap();
+        let err = d
+            .apply(&Edit::DeleteList {
+                list: "main".into(),
+            })
+            .unwrap_err();
+        assert!(
+            err.0
+                .contains("cue list 'main' can't be deleted: a show needs a cue list"),
+            "{err}"
+        );
+        assert!(Edit::AddList { list: Value::Null }.is_structural());
+        assert!(
+            !Edit::ListName {
+                list: "main".into(),
+                name: None
+            }
+            .is_structural()
+        );
+    }
+
+    #[test]
+    fn a_list_whose_cues_others_point_at_isnt_deleted() {
+        let mut d = Document::parse(
+            "cute: 1
+cue_lists:
+  - {id: main, cues: [{type: start, id: go, number: 1, target: b1}]}
+  - {id: band, name: Band, cues: [
+      {type: memo, id: b1, number: 1},
+      {type: memo, id: b2, number: 2, triggers: [{type: cue, cue: b1, event: end}]}]}",
+        )
+        .unwrap();
+        let err = d
+            .apply(&Edit::DeleteList {
+                list: "band".into(),
+            })
+            .unwrap_err();
+        // Pointers inside the list itself don't count.
+        assert_eq!(
+            err.0,
+            "cue list \"Band\" can't be deleted: cue 1 points at it. Retarget or delete that first."
+        );
+        d.apply(&Edit::Delete { cue: "go".into() }).unwrap();
+        d.apply(&Edit::DeleteList {
+            list: "band".into(),
+        })
+        .unwrap();
+        assert_eq!(d.show().cue_lists.len(), 1);
     }
 
     #[test]
