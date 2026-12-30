@@ -28,6 +28,7 @@ import { DisplayPatchDialog } from "./DisplayPatchDialog";
 import { Inspector } from "./Inspector";
 import { Levels } from "./Levels";
 import { Menu, MenuBar, MenuItem, MenuNote, MenuSeparator } from "./Menu";
+import { FoldButton, MIN_BOTTOM, MIN_SIDE, Splitter, useLayout } from "./Panels";
 import { PatchDialog } from "./PatchDialog";
 import { ShowSetupDialog } from "./ShowSetupDialog";
 
@@ -172,6 +173,9 @@ export default function App() {
   const [notices, setNotices] = useState<Notice[]>([]);
   const [log, setLog] = useState<string[]>([]);
   const [showWarnings, setShowWarnings] = useState(true);
+  const [layout, changeLayout] = useLayout();
+  const bottomRef = useRef<HTMLDivElement>(null);
+  const sideRef = useRef<HTMLElement>(null);
   const [missing, setMissing] = useState<{ path: string; error: Extract<OpenError, { kind: "missing_media" }> } | null>(
     null,
   );
@@ -1100,6 +1104,10 @@ export default function App() {
     settingUp,
   ]);
 
+  const bottomFold = (
+    <FoldButton side="bottom" what="the inspector" onFold={() => changeLayout({ bottomOpen: false })} />
+  );
+
   return (
     <div className="app">
       <header className="topbar">
@@ -1660,35 +1668,78 @@ export default function App() {
                 </tbody>
               </table>
             </section>
-            {several ? (
-              <section className="inspector selection" aria-label="Selection">
-                <header className="inspector-head">
-                  <strong>{selection.length} cues selected</strong>
-                </header>
-                <p className="muted">
-                  Delete, Move up and down (Alt+↑ ↓), Duplicate (Ctrl+D) and Group (Ctrl+G) act on them all;
-                  drag one of them to move them together. Click a cue to select just it.
-                </p>
-              </section>
-            ) : detail && (
-              <Inspector
-                detail={detail}
-                locked={!unlocked}
-                onUnlock={() => {
-                  setSelected(inspected);
-                  setUnlocked(true);
-                }}
-                onEdit={editCue}
-                onChangeFile={canRestructure ? () => void changeFile() : undefined}
-                onProblem={notify}
-                targetLabel={(id) => label(cues.get(id), id)}
-                targets={targets}
-              />
+            {layout.bottomOpen ? (
+              <>
+                <Splitter
+                  direction="column"
+                  panel={bottomRef}
+                  min={MIN_BOTTOM}
+                  onSize={(px) => changeLayout({ bottomHeight: px })}
+                />
+                {/* A height of its own, whatever it holds: the cue list never jumps. */}
+                <div className="bottom" ref={bottomRef} style={{ height: layout.bottomHeight }}>
+                  {several ? (
+                    <section className="inspector selection" aria-label="Selection">
+                      <header className="inspector-head">
+                        <strong>{selection.length} cues selected</strong>
+                        <div className="spacer" />
+                        {bottomFold}
+                      </header>
+                      <p className="muted">
+                        Delete, Move up and down (Alt+↑ ↓), Duplicate (Ctrl+D) and Group (Ctrl+G) act on them all;
+                        drag one of them to move them together. Click a cue to select just it.
+                      </p>
+                    </section>
+                  ) : detail ? (
+                    <Inspector
+                      detail={detail}
+                      locked={!unlocked}
+                      onUnlock={() => {
+                        setSelected(inspected);
+                        setUnlocked(true);
+                      }}
+                      onEdit={editCue}
+                      onChangeFile={canRestructure ? () => void changeFile() : undefined}
+                      onProblem={notify}
+                      targetLabel={(id) => label(cues.get(id), id)}
+                      targets={targets}
+                      headerEnd={bottomFold}
+                    />
+                  ) : (
+                    <section className="inspector empty" aria-label="Inspector">
+                      <header className="inspector-head">
+                        <span className="muted">No cue selected</span>
+                        <div className="spacer" />
+                        {bottomFold}
+                      </header>
+                    </section>
+                  )}
+                </div>
+              </>
+            ) : (
+              <button
+                className="strip strip-bottom"
+                onMouseDown={(e) => e.preventDefault()} // keep focus off: Space stays GO
+                onClick={() => changeLayout({ bottomOpen: true })}
+                aria-label="Show the inspector"
+                title="Show the inspector"
+              >
+                <span className="strip-glyph">▴</span>
+                <span>{several ? `${selection.length} cues selected` : "Inspector"}</span>
+                {!several && detail && <span className="muted">{label(cues.get(detail.id), detail.id)}</span>}
+              </button>
             )}
             </div>
 
-            <aside className="side">
-              <h2>Running</h2>
+            {layout.sideOpen ? (
+            <>
+            <Splitter direction="row" panel={sideRef} min={MIN_SIDE} onSize={(px) => changeLayout({ sideWidth: px })} />
+            <aside className="side" ref={sideRef} style={{ width: layout.sideWidth }}>
+              <div className="side-head">
+                <h2>Running</h2>
+                <div className="spacer" />
+                <FoldButton side="right" what="Running and Log" onFold={() => changeLayout({ sideOpen: false })} />
+              </div>
               {(status?.running ?? []).length === 0 && <p className="muted">Nothing running.</p>}
               {(status?.running ?? []).map((r) => (
                 <RunCard
@@ -1703,6 +1754,21 @@ export default function App() {
               <h2>Log</h2>
               <pre className="log">{log.slice().reverse().join("\n")}</pre>
             </aside>
+            </>
+            ) : (
+              <button
+                className="strip strip-side"
+                onMouseDown={(e) => e.preventDefault()} // keep focus off: Space stays GO
+                onClick={() => changeLayout({ sideOpen: true })}
+                aria-label="Show Running and Log"
+                title="Show Running and Log"
+              >
+                <span className="strip-glyph">◂</span>
+                <span className="strip-words">
+                  Running{(status?.running ?? []).length > 0 ? ` · ${(status?.running ?? []).length}` : ""}
+                </span>
+              </button>
+            )}
           </div>
         </main>
       )}

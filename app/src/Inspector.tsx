@@ -1,5 +1,5 @@
 // The inspector: the selected cue's fields, edited behind the Edit lock.
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import type { Continue, CueDetail, EditRequest, Level, Matrix, OutputDetail, Send } from "./api";
 
 type Named = Send & { output: string };
@@ -119,6 +119,7 @@ export function Inspector({
   onProblem,
   targetLabel,
   targets,
+  headerEnd,
 }: {
   detail: CueDetail;
   locked: boolean;
@@ -130,6 +131,8 @@ export function Inspector({
   targetLabel: (id: string) => string;
   /** Cues a fade can act on: id and label, in show order. */
   targets: { id: string; label: string }[];
+  /** Put last in the header: the panel's fold button. */
+  headerEnd?: ReactNode;
 }) {
   const field = (path: string[], value: unknown) => onEdit({ kind: "field", cue: detail.id, path, value });
   const title = [detail.number, detail.name].filter(Boolean).join("  ") || `${detail.kind} cue`;
@@ -153,6 +156,7 @@ export function Inspector({
             Editing
           </span>
         )}
+        {headerEnd}
       </header>
 
       <div className="inspector-tabs" role="tablist" aria-label="Inspector tabs">

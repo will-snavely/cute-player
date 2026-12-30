@@ -390,17 +390,107 @@ code {
   gap: 0;
 }
 
+/* The cue list keeps at least this much room; the panels give way to it. */
 .listcol {
   flex: 1;
   display: flex;
   flex-direction: column;
-  min-width: 0;
+  min-width: 20rem;
   min-height: 0;
 }
 .cuelist {
-  flex: 1;
+  flex: 1 1 0;
+  min-height: 6rem;
   overflow: auto;
   padding: 0.5rem 0 0.5rem 1rem;
+}
+
+/* Handles between the cue list and the panels: a line, easier to grab than it looks. */
+.splitter {
+  flex: 0 0 auto;
+  position: relative;
+  z-index: 2;
+  background: var(--line);
+  touch-action: none;
+}
+.splitter::after {
+  content: "";
+  position: absolute;
+}
+.splitter-column {
+  height: 1px;
+  cursor: row-resize;
+}
+.splitter-column::after {
+  inset: -4px 0;
+}
+.splitter-row {
+  width: 1px;
+  cursor: col-resize;
+}
+.splitter-row::after {
+  inset: 0 -4px;
+}
+.splitter:hover,
+.splitter.active {
+  background: var(--accent);
+}
+
+/* The inspector's panel: the height it was dragged to (shrunk, if need be, to leave the list room). */
+.bottom {
+  flex: 0 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+}
+
+/* A panel's fold button, and the strip a folded panel leaves. */
+.fold {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  padding: 0 0.45rem;
+  font-size: 1.15rem;
+  line-height: 1.3;
+  color: var(--muted);
+}
+.fold:hover {
+  color: var(--text);
+  border-color: var(--line);
+}
+.strip {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  background: var(--panel);
+  color: var(--text);
+  border: none;
+  border-radius: 0;
+  font-size: 0.85rem;
+}
+.strip:hover {
+  background: var(--panel-2);
+}
+.strip-glyph {
+  color: var(--muted);
+  font-size: 1.1rem;
+  line-height: 1;
+}
+.strip-bottom {
+  flex: 0 0 auto;
+  border-top: 1px solid var(--line);
+  padding: 0.3rem 1rem;
+  text-align: left;
+}
+.strip-side {
+  flex: 0 0 auto;
+  flex-direction: column;
+  border-left: 1px solid var(--line);
+  padding: 0.6rem 0.3rem;
+}
+.strip-words {
+  writing-mode: vertical-rl;
 }
 tr.inspected td {
   box-shadow: inset 0 1px 0 var(--accent), inset 0 -1px 0 var(--accent);
@@ -408,12 +498,18 @@ tr.inspected td {
 
 /* The inspector: the selected cue's fields, under the cue list. */
 .inspector {
-  flex: 0 0 auto;
-  max-height: 55%;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
   overflow: hidden auto;
-  border-top: 1px solid var(--line);
   background: var(--panel);
   padding: 0.5rem 1rem 0.75rem;
+}
+/* Header and tabs stay put; what's under them scrolls. */
+.inspector-head,
+.inspector-tabs {
+  flex-shrink: 0;
 }
 /* Several cues selected: a summary where the inspector was. */
 .inspector.selection p {
@@ -434,10 +530,15 @@ tr.inspected td {
 }
 /* The cue's own fields on the left, its sound on the right (stacked when narrow). */
 .inspector-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
   display: flex;
   flex-direction: column;
   gap: 0.6rem;
-  min-height: 8rem;
+}
+.inspector-body > * {
+  flex-shrink: 0;
 }
 /* QLab-like tabs: Basics, Fade, Time & Loops, Audio Levels, Geometry, Script. */
 .inspector-tabs {
@@ -716,15 +817,23 @@ tr.paused .fill {
   background: rgba(240, 180, 41, 0.22);
 }
 
+/* Running & Log: the width it was dragged to (narrowed, if need be, to leave the list room). */
 .side {
-  width: 22rem;
-  flex-shrink: 0;
+  flex: 0 1 auto;
+  min-width: 0;
   display: flex;
   flex-direction: column;
-  border-left: 1px solid var(--line);
   padding: 0.5rem 1rem;
   overflow-y: auto;
   gap: 0.5rem;
+}
+.side-head {
+  display: flex;
+  align-items: center;
+  margin-top: 0.5rem;
+}
+.side-head h2 {
+  margin: 0;
 }
 .side h2 {
   font-size: 0.8rem;

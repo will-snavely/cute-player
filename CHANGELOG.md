@@ -9,6 +9,15 @@ a release turns that section into its version's notes (see RELEASING.md).
 
 ## [Unreleased]
 
+### Added
+- Resize the inspector and Running & Log by dragging their edges, and fold
+  either to a strip. The layout is remembered on this computer.
+
+### Changed
+- The inspector keeps one height, whatever cue it shows (or none), so the
+  cue list no longer jumps; its header and tabs stay put while the fields
+  scroll.
+
 ## [0.3.0] - 2026-12-30
 
 ### Added
