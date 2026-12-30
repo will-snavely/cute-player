@@ -327,9 +327,64 @@ code {
 .stopall:hover {
   background: var(--stop);
 }
-.keys {
-  align-self: center;
+/* Help → Keyboard shortcuts. */
+.dialog.shortcuts {
+  width: min(42rem, 92vw);
+}
+.shortcut-group h3 {
   font-size: 0.8rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  margin: 0.9rem 0 0.3rem;
+}
+.shortcut-group p {
+  margin: 0 0 0.3rem;
+}
+/* Every group's keys in one column width, so the descriptions line up. */
+.shortcut-group table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+.shortcut-group th,
+.shortcut-group td {
+  position: static;
+  background: transparent;
+  text-align: left;
+  font-weight: normal;
+  font-size: 0.9rem;
+  padding: 0.2rem 0.6rem 0.2rem 0;
+  border: none;
+  vertical-align: top;
+}
+.shortcut-group th,
+.shortcut-group td {
+  white-space: normal;
+}
+.shortcut-group th {
+  width: 15rem;
+}
+.shortcut-group kbd {
+  margin-bottom: 0.15rem;
+}
+.shortcut-group tbody tr {
+  cursor: default;
+}
+.shortcut-group tbody tr:hover {
+  background: transparent;
+}
+kbd {
+  display: inline-block;
+  font: inherit;
+  font-size: 0.8rem;
+  padding: 0.05rem 0.4rem;
+  margin-right: 0.25rem;
+  color: var(--text);
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-bottom-width: 2px;
+  border-radius: 4px;
 }
 
 .tabs {
@@ -361,26 +416,71 @@ code {
   font-weight: 600;
 }
 
+/* Problems before the show: one amber line, opened to the list on demand. */
 .warnings {
-  position: relative;
-  margin: 0.5rem 1rem 0;
-  padding: 0.5rem 2rem 0.5rem 0.75rem;
+  flex: 0 0 auto;
+  margin: 0.4rem 1rem 0;
   background: #3a2f12;
   border: 1px solid var(--amber);
   border-radius: 6px;
 }
-.warnings ul {
-  margin: 0.25rem 0 0;
-  padding-left: 1.2rem;
+.warnings-bar {
+  display: flex;
+  align-items: center;
 }
-.warnings .close {
-  position: absolute;
-  top: 0.25rem;
-  right: 0.25rem;
-  padding: 0 0.45rem;
+.warnings-toggle {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.3rem 0.4rem 0.3rem 0.75rem;
   background: transparent;
   border: none;
+  border-radius: 6px;
+  color: var(--text);
+  font-size: 0.9rem;
+  text-align: left;
+}
+.warnings-toggle:hover {
+  background: rgba(240, 180, 41, 0.12);
+}
+.warnings-toggle strong {
+  flex: 0 0 auto;
+}
+.warnings-icon {
+  color: var(--amber);
+}
+.warnings-first {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
+.warnings-toggle .chevron {
+  margin-left: auto;
+  color: var(--amber);
+}
+.warnings-close {
+  flex: 0 0 auto;
+  padding: 0 0.6rem;
+  background: transparent;
+  border: none;
+  color: var(--muted);
   font-size: 1.1rem;
+}
+.warnings-close:hover {
+  color: var(--text);
+}
+.warnings ul {
+  margin: 0;
+  padding: 0 1rem 0.5rem 2.2rem;
+  max-height: 10rem;
+  overflow-y: auto;
+  font-size: 0.9rem;
+  user-select: text;
 }
 
 .panes {
@@ -645,6 +745,10 @@ tr.inspected td {
   padding: 0.1rem 0.5rem;
   font-size: 0.8rem;
 }
+/* Its room kept while locked, so unlocking doesn't move anything. */
+.inspector-file .change-file.held {
+  visibility: hidden;
+}
 
 /* Moving cues by dragging (unlocked, nothing running). */
 tr.movable {
@@ -849,6 +953,95 @@ td.mark {
   width: 2rem;
   text-align: center;
 }
+/* The cue list: columns as wide as they were dragged; Name takes the rest. */
+table.cues {
+  table-layout: fixed;
+}
+table.cues td,
+table.cues th {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+table.cues td.mark,
+table.cues th.mark {
+  width: auto;
+  padding-left: 0;
+  padding-right: 0;
+}
+table.cues thead {
+  cursor: context-menu;
+}
+.col-handle {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 7px;
+  cursor: col-resize;
+  touch-action: none;
+}
+.col-handle::after {
+  content: "";
+  position: absolute;
+  top: 25%;
+  bottom: 25%;
+  right: 3px;
+  width: 1px;
+  background: var(--line);
+}
+.col-handle:hover::after,
+.col-handle.active::after {
+  top: 0;
+  bottom: 0;
+  background: var(--accent);
+}
+
+/* A right-click menu (the cue list's columns). */
+.context-menu {
+  position: fixed;
+  z-index: 30;
+  min-width: 11rem;
+  padding: 0.3rem 0;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+.context-title {
+  padding: 0.2rem 0.8rem 0.3rem;
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+}
+.context-item {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  padding: 0.3rem 0.8rem 0.3rem 0.4rem;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  color: var(--text);
+  font-size: 0.9rem;
+  text-align: left;
+}
+.context-item:hover:not(:disabled) {
+  background: var(--panel-2);
+}
+.context-item:disabled {
+  color: var(--muted);
+}
+.context-check {
+  width: 1.4rem;
+  text-align: center;
+  color: var(--accent);
+}
+.context-separator {
+  height: 1px;
+  margin: 0.3rem 0;
+  background: var(--line);
+}
 tbody tr {
   cursor: pointer;
 }
@@ -893,15 +1086,61 @@ tr.paused .fill {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  padding: 0.5rem 1rem;
-  overflow-y: auto;
-  gap: 0.5rem;
+  overflow: hidden;
 }
-.side .panel-bar {
-  margin-top: 0.5rem;
+.side > .panel-bar {
+  padding: 1rem 1rem 0.5rem;
 }
 .side .panel-bar h2 {
   margin: 0;
+}
+/* Running: what's left above the Log, scrolling on its own. */
+.side-running {
+  flex: 1 1 0;
+  min-height: 4rem;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0 1rem 0.75rem;
+}
+.side-running > p {
+  margin: 0;
+}
+/* The Log: the height its handle was dragged to (giving way to Running when the window is short). */
+.side-log {
+  flex: 0 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 0 1rem 0.5rem;
+}
+.side-log.folded {
+  flex: 0 0 auto;
+  border-top: 1px solid var(--line);
+}
+.side-log .panel-bar {
+  padding: 0.4rem 0 0.3rem;
+}
+.side-log .log {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.log-clear {
+  padding: 0.1rem 0.55rem;
+  font-size: 0.8rem;
+  color: var(--muted);
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.log-clear:hover:not(:disabled) {
+  color: var(--text);
+  border-color: var(--accent);
+}
+.log-clear:disabled {
+  opacity: 0.4;
 }
 .side h2 {
   font-size: 0.8rem;

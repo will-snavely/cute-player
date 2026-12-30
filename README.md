@@ -178,11 +178,12 @@ Open a show (or drop it on the window), and run it:
 
 - **Space** GO · **Esc** stop all (twice: at once) · **↑ ↓** move standby ·
   click a cue to stand it by · **Ctrl+O** open · **Ctrl+S** save ·
-  **Ctrl+Z** undo · **Ctrl+Shift+Z** / **Ctrl+Y** redo.
+  **Ctrl+Z** undo · **Ctrl+Shift+Z** / **Ctrl+Y** redo. **Help → Keyboard
+  shortcuts…** lists every key, editing keys included.
 - The menus: **Show** (open, recent shows, save, reload, close, patch files),
   **Edit** (undo, redo), **Media** (the
-  media folder), **Audio** (the device patch and interface) and **Video** (the
-  display patch, identifying monitors, display windows). Space and Esc keep
+  media folder), **Audio** (the device patch and interface), **Video** (the
+  display patch, identifying monitors, display windows) and **Help**. Space and Esc keep
   working while a menu is open.
 - **Display patch:** **Video → Display patch…** says where each of the
   show's displays shows on this computer: full screen on a monitor, in a
@@ -201,12 +202,20 @@ Open a show (or drop it on the window), and run it:
   dialog opens. **Use the show's names** forgets the saved patch.
 - Running cues show elapsed and remaining time; each can be paused or
   stopped. Problems found while loading (missing outputs, cues that aren't
-  played yet) are listed before the show starts.
+  played yet) show as one amber line over the cue list, the first problem
+  and how many there are; click it for the whole list, or × to dismiss it
+  until the show is opened again.
 - **Panels:** the inspector under the cue list and Running & Log on the
   right keep the size you drag their edge to, whatever they show. The
   arrow button at each panel's top left folds it to a strip, where the
   same button opens it again (the whole Running & Log strip is a button).
-  The layout is remembered on this computer, not in the show.
+  In Running & Log the two scroll apart, with a handle between them; the
+  Log folds the same way, and **Clear** empties it.
+- **Columns:** right-click the cue list's header to choose its columns
+  (Name always shows) or reset them; drag a header's right edge to size a
+  column, and Name takes the rest. When the list is too narrow for them it
+  scrolls sideways.
+- The layout and columns are remembered on this computer, not in the show.
 - **Device patch:** a show names the devices it was made for
   (`audio.devices`, each with the `name` its computer gave it); this computer
   may have others. **Audio → Device patch…** chooses the main interface (it

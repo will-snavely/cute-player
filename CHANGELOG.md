@@ -12,6 +12,11 @@ a release turns that section into its version's notes (see RELEASING.md).
 ### Added
 - Resize the inspector and Running & Log by dragging their edges, and fold
   either to a strip. The layout is remembered on this computer.
+- Help → Keyboard shortcuts… lists every key the player answers.
+- Choose the cue list's columns (right-click the header) and size them by
+  dragging their edges; remembered on this computer.
+- Running and the Log scroll apart, with a handle between them; the Log
+  folds, and its Clear button empties it.
 
 ### Changed
 - The inspector keeps one height, whatever cue it shows (or none), so the
@@ -20,6 +25,9 @@ a release turns that section into its version's notes (see RELEASING.md).
 - The Edit lock is one button in the inspector's bar that locks as well as
   unlocks (Locked / Editing), always in the same place; the Edit menu item
   reads Unlock editing or Lock editing to match.
+- Problems before the show are one amber line (the first problem and how
+  many) that opens to the list, instead of a box pushing the cue list down.
+- The key hints beside Stop all are gone (see Help → Keyboard shortcuts).
 
 ### Fixed
 - After the last cue, the GO button showed the first cue as standing by
