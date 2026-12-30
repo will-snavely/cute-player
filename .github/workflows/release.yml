@@ -1,11 +1,13 @@
 # Pushing a version tag (v0.2.0) builds the desktop app's installers for
-# Windows, macOS and Linux, and puts them in a draft GitHub Release with
-# that version's notes from CHANGELOG.md. Check the draft, then publish it.
+# Windows and Linux, and puts them in a draft GitHub Release with that
+# version's notes from CHANGELOG.md. The macOS app is built by its own
+# workflow (release-macos.yml), which adds it to the same draft. Check the
+# draft, then publish it.
 #
 # Run by hand (Actions > Release > Run workflow) it only builds, and keeps
 # the installers as the run's artifacts: a way to try them before tagging.
 #
-# The installers aren't signed yet: Windows and macOS warn on first run.
+# The installers aren't signed yet: Windows warns on first run.
 
 name: Release
 
@@ -53,9 +55,6 @@ jobs:
         include:
           - os: windows-latest
             args: ""
-          - os: macos-latest
-            # One app for Apple silicon and Intel Macs.
-            args: --target universal-apple-darwin
           - os: ubuntu-22.04
             args: ""
     runs-on: ${{ matrix.os }}
@@ -68,8 +67,6 @@ jobs:
           sudo apt-get install -y pkg-config libasound2-dev libwebkit2gtk-4.1-dev \
             libssl-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev patchelf
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-node@v5
         with:
@@ -90,7 +87,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: installers-${{ runner.os }}
-          path: |
-            target/release/bundle/
-            target/*/release/bundle/
+          path: target/release/bundle/
           if-no-files-found: error
