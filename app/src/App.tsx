@@ -33,6 +33,7 @@ import { ColumnHandle, ColumnsMenu, MARK_WIDTH, useColumns, type ColumnId } from
 import { CueMenu, type CueMenuItem } from "./CueMenu";
 import { DisplayPatchDialog } from "./DisplayPatchDialog";
 import { Inspector } from "./Inspector";
+import { keyCapture, keyLabel, keyName, playerKey } from "./keys";
 import { Levels } from "./Levels";
 import { Menu, MenuBar, MenuItem, MenuNote, MenuSeparator } from "./Menu";
 import { Chevron, LockToggle, MIN_BOTTOM, MIN_LOG, MIN_SIDE, PanelToggle, Splitter, useLayout } from "./Panels";
@@ -779,9 +780,24 @@ export default function App() {
   // button never turns GO into a click on itself.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // The inspector is waiting for a shortcut: it takes the key (Esc still stops all).
+      if (keyCapture.active && e.key !== "Escape") return;
+      // A cue's shortcut: start the cues it belongs to (not moving the standby).
+      const shortcut = () => {
+        const name = keyName(e);
+        if (!name || e.repeat) return false;
+        const s = showRef.current;
+        if (!s?.lists.some((l) => l.cues.some((c) => c.hotkeys.includes(name)))) return false;
+        e.preventDefault();
+        call(player.pressKey(name));
+        return true;
+      };
       // The web view would reload the page on F5 / Ctrl+R, blanking the window mid-show.
       if (e.key === "F5" || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "r")) {
         e.preventDefault();
+        const t = e.target;
+        if (!(t instanceof HTMLInputElement || t instanceof HTMLSelectElement || t instanceof HTMLTextAreaElement))
+          shortcut();
         return;
       }
       // Menus and fields keep their keys, except Esc: stop all works from anywhere.
@@ -829,14 +845,24 @@ export default function App() {
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "o") {
         e.preventDefault();
         void chooseFile();
-      }
+      } else shortcut();
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [go, stopAll, moveStandby, chooseFile, saveShow, undo, redo, unlocked]);
+  }, [go, stopAll, moveStandby, chooseFile, saveShow, undo, redo, unlocked, call]);
 
   const standbyRow = playhead ? cues.get(playhead) : undefined;
 
+  // Every cue shortcut in the show, by key: the Shortcuts panel.
+  const shortcuts = useMemo(() => {
+    const all = (show?.lists ?? []).flatMap((l) => l.cues.flatMap((cue) => cue.hotkeys.map((key) => ({ key, cue, list: l }))));
+    return all.sort((a, b) => keyLabel(a.key).localeCompare(keyLabel(b.key), undefined, { numeric: true }));
+  }, [show]);
+  const shortcutClashes = useMemo(() => {
+    const seen = new Map<string, number>();
+    for (const s of shortcuts) seen.set(s.key, (seen.get(s.key) ?? 0) + 1);
+    return new Set([...seen].filter(([, n]) => n > 1).map(([k]) => k));
+  }, [shortcuts]);
   // The inspector's cue: locked, the standby cue; editing, the one clicked or
   // moved to last (so a GO doesn't take it away mid-edit), if it's in the
   // list shown (a cue added there goes after it, so it must be).
@@ -927,6 +953,29 @@ export default function App() {
           return false;
         }),
     [edited, notify],
+  );
+
+  /** Set (null: remove) a cue's shortcut: not one of the player's keys; shared, with a warning. */
+  const setShortcut = useCallback(
+    async (cue: string, key: string | null) => {
+      if (key) {
+        const own = playerKey(key);
+        if (own) {
+          notify(`Not set: ${own}`);
+          return;
+        }
+      }
+      if (!(await editCue({ kind: "hotkey", cue, key }))) return;
+      if (!key) return;
+      const others = (showRef.current?.lists ?? [])
+        .flatMap((l) => l.cues)
+        .filter((c) => c.id !== cue && c.hotkeys.includes(key));
+      if (others.length)
+        notify(
+          `${keyLabel(key)} is also the shortcut of ${others.map((c) => label(c, c.id)).join(", ")}: pressing it starts ${others.length > 1 ? "them all" : "both"}.`,
+        );
+    },
+    [editCue, notify],
   );
 
   // A cell of the cue list being typed in (double-clicked, unlocked).
@@ -2167,6 +2216,7 @@ export default function App() {
                     details={[detail]}
                     locked={!unlocked}
                     onEdit={editCue}
+                    onShortcut={(cue, key) => void setShortcut(cue, key)}
                     onChangeFile={canRestructure ? () => void changeFile() : undefined}
                     onProblem={notify}
                     targetLabel={(id) => label(cues.get(id), id)}
@@ -2207,6 +2257,58 @@ export default function App() {
                   />
                 ))}
               </div>
+              {show && (
+                <div className={layout.shortcutsOpen ? "side-shortcuts" : "side-shortcuts folded"}>
+                  <div className="panel-bar">
+                    <PanelToggle
+                      open={layout.shortcutsOpen}
+                      side="bottom"
+                      what="the shortcuts"
+                      onToggle={() => changeLayout({ shortcutsOpen: !layout.shortcutsOpen })}
+                    />
+                    <h2>Shortcuts</h2>
+                    {!layout.shortcutsOpen && shortcuts.length > 0 && (
+                      <span className="muted small">{shortcuts.length}</span>
+                    )}
+                  </div>
+                  {layout.shortcutsOpen &&
+                    (shortcuts.length === 0 ? (
+                      <p className="muted small">
+                        No cue has a shortcut. Give one in the inspector's Basics, with editing unlocked.
+                      </p>
+                    ) : (
+                      <ul className="shortcut-list" aria-label="Shortcuts">
+                        {shortcuts.map(({ key, cue, list: l }) => (
+                          <li key={`${key} ${cue.id}`}>
+                            <button
+                              className={shortcutClashes.has(key) ? "shortcut-item clash" : "shortcut-item"}
+                              onMouseDown={(e) => e.preventDefault()} // keep focus off: Space stays GO
+                              onClick={() => {
+                                setListId(l.id);
+                                setSelected(cue.id);
+                                setPicked([]);
+                                anchor.current = cue.id;
+                                call(player.standby(l.id, cue.id));
+                              }}
+                              title={
+                                shortcutClashes.has(key)
+                                  ? `${keyLabel(key)} starts every cue it's the shortcut of. Click to select this one.`
+                                  : "Click to select the cue"
+                              }
+                            >
+                              <kbd>{keyLabel(key)}</kbd>
+                              <span className="shortcut-cue">
+                                {show.lists.length > 1 && <span className="muted">{l.name || l.id}: </span>}
+                                {label(cue, cue.id)}
+                              </span>
+                              {running.has(cue.id) && <span className="shortcut-running" aria-label="running">●</span>}
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    ))}
+                </div>
+              )}
               {layout.logOpen && (
                 <Splitter direction="column" panel={logRef} min={MIN_LOG} onSize={(px) => changeLayout({ logHeight: px })} />
               )}

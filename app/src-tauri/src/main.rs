@@ -498,6 +498,13 @@ fn standby(control: State<'_, Control>, list: String, cue: Option<String>) -> Re
     control.send(Command::Standby { list, cue })
 }
 
+/// A key pressed in the window (normalized: `shift+t`): starts the cues it's
+/// the shortcut of.
+#[tauri::command]
+fn press_key(control: State<'_, Control>, key: String) -> Result<(), String> {
+    control.send(Command::Key(key))
+}
+
 /// Ride a running cue's level live (this playback only). `db`: null for silence.
 #[tauri::command]
 fn ride(
@@ -548,6 +555,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             open_show,
             set_osc,
+            press_key,
             show_list,
             set_patch,
             edit_cue,

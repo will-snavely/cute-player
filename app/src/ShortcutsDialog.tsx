@@ -9,6 +9,7 @@ const GROUPS: { title: string; note?: string; keys: [string, string][] }[] = [
       ["Esc", "Stop all (fading out where cues fade); press again to stop at once"],
       ["↑  ↓", "Stand by the cue above or below"],
       ["Click a cue", "Stand it by"],
+      ["A cue's shortcut", "Start that cue (the standby stays); listed under Shortcuts, set in the inspector"],
     ],
   },
   {

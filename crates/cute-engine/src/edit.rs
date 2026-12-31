@@ -102,6 +102,10 @@ pub enum Edit {
     GroupAll { cues: Vec<String>, group: Value },
     /// Replace several groups with their cues.
     UngroupAll { groups: Vec<String> },
+    /// Set a cue's keyboard shortcut: its first hotkey trigger's key (one
+    /// is added if it has none). None removes that trigger. Its other
+    /// triggers are kept. The key is checked as cute checks it.
+    Hotkey { cue: String, key: Option<String> },
     /// Set a media cue's file. Its `source` and `sha256`, which were about
     /// the file it had, go.
     File { cue: String, file: String },
@@ -414,6 +418,45 @@ fn set_field(
 pub fn apply(doc: &mut Value, show: &Show, edit: &Edit) -> Result<()> {
     match edit {
         Edit::Field { cue, path, value } => set_field(doc, show, cue, path, value.as_ref()),
+        Edit::Hotkey { cue, key } => {
+            let key = key
+                .as_deref()
+                .map(crate::show::check_key)
+                .transpose()
+                .map_err(EditError)?;
+            let map = cue_mapping(doc, show, cue)?;
+            let mut triggers: Vec<Value> = map
+                .get("triggers")
+                .and_then(Value::as_sequence)
+                .cloned()
+                .unwrap_or_default();
+            let at = triggers
+                .iter()
+                .position(|t| t.get("type").and_then(Value::as_str) == Some("hotkey"));
+            match (at, key) {
+                (Some(i), Some(key)) => {
+                    if let Some(m) = triggers[i].as_mapping_mut() {
+                        m.insert("key".into(), key.into());
+                    }
+                }
+                (None, Some(key)) => {
+                    let mut m = Mapping::new();
+                    m.insert("type".into(), "hotkey".into());
+                    m.insert("key".into(), key.into());
+                    triggers.push(Value::Mapping(m));
+                }
+                (Some(i), None) => {
+                    triggers.remove(i);
+                }
+                (None, None) => {}
+            }
+            if triggers.is_empty() {
+                map.remove("triggers");
+            } else {
+                map.insert("triggers".into(), Value::Sequence(triggers));
+            }
+            Ok(())
+        }
         Edit::FieldAll { cues, path, value } => {
             if cues.is_empty() {
                 return Err(EditError("which cues?".into()));
@@ -2088,6 +2131,60 @@ cue_lists: [{id: main, cues: [
             .unwrap_err();
         assert!(!d.changed(), "nothing changed: {err}");
         assert_eq!(d.apply(&each(vec![])).unwrap_err().0, "which cues?");
+    }
+
+    #[test]
+    fn a_shortcut_is_the_cues_first_hotkey_trigger_and_keeps_the_rest() {
+        let mut d = Document::parse(
+            "cute: 1
+cue_lists: [{id: main, cues: [
+  {type: memo, id: a, number: 1},
+  {type: memo, id: b, number: 2, triggers: [{type: cue, cue: a, event: start}, {type: hotkey, key: f1}]}]}]",
+        )
+        .unwrap();
+        let hotkeys = |show: &Show, cue: &str| -> Vec<String> {
+            show.find(cue)
+                .unwrap()
+                .triggers
+                .iter()
+                .filter_map(|t| match t {
+                    Trigger::Hotkey(k) => Some(k.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let set = |cue: &str, key: Option<&str>| Edit::Hotkey {
+            cue: cue.into(),
+            key: key.map(str::to_string),
+        };
+        // Added where there were no triggers, normalized as cute does.
+        d.apply(&set("a", Some("Shift+T"))).unwrap();
+        assert_eq!(hotkeys(d.show(), "a"), ["shift+t"]);
+        // Replaced, keeping the cue trigger before it.
+        d.apply(&set("b", Some("ctrl+5"))).unwrap();
+        assert_eq!(hotkeys(d.show(), "b"), ["ctrl+5"]);
+        assert_eq!(d.show().find("b").unwrap().triggers.len(), 2);
+        // Removed: the cue trigger stays; a's empty list goes.
+        d.apply(&set("b", None)).unwrap();
+        assert_eq!(d.show().find("b").unwrap().triggers.len(), 1);
+        d.apply(&set("a", None)).unwrap();
+        assert!(d.cue_field("a", "triggers").is_none());
+        // Refused as cute refuses them; nothing changes.
+        let before = d.changed();
+        for bad in ["hyper+t", "shift+", "banana"] {
+            let err = d.apply(&set("a", Some(bad))).unwrap_err();
+            assert!(
+                err.0.contains("unknown") || err.0.contains("no key"),
+                "{bad}: {err}"
+            );
+        }
+        assert_eq!(d.changed(), before);
+        assert_eq!(crate::show::check_key("F12").unwrap(), "f12");
+        assert_eq!(
+            crate::show::check_key("cmd+shift+1").unwrap(),
+            "shift+cmd+1"
+        );
+        assert!(crate::show::check_key("f21").is_err());
     }
 
     #[test]
