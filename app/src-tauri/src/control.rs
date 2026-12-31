@@ -7,6 +7,7 @@
 //! `video` (see video.rs).
 
 use crate::editing::{self, CueDetail, Db, SetupDetail};
+use crate::osc;
 use crate::video::{self, Shared};
 use cute_audio::output::{self, Output};
 use cute_audio::patch::{self, Follower};
@@ -83,6 +84,13 @@ pub enum Command {
     /// The show's setup, as edited, for the Show Setup window.
     Setup {
         reply: Sender<Result<SetupDetail, String>>,
+    },
+    /// The cue list the window shows: the one remote GO and standby moves act on.
+    ShowList(String),
+    /// A remote control's command or question (see `osc`): its data, if any.
+    Osc {
+        call: osc::Call,
+        reply: Sender<Result<Option<serde_json::Value>, String>>,
     },
 }
 
@@ -473,16 +481,17 @@ pub fn spawn(app: AppHandle, shared: Shared) -> Sender<Command> {
 
 fn run(app: AppHandle, shared: Shared, rx: Receiver<Command>) {
     let mut live: Option<Live> = None;
+    let mut shown: Option<String> = None;
     let mut last_status = Instant::now();
     loop {
         match rx.recv_timeout(TICK) {
-            Ok(command) => handle(&app, &shared, &mut live, command),
+            Ok(command) => handle(&app, &shared, &mut live, &mut shown, command),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
         // Commands that came in together are handled before the next tick.
         while let Ok(command) = rx.try_recv() {
-            handle(&app, &shared, &mut live, command);
+            handle(&app, &shared, &mut live, &mut shown, command);
         }
         let Some(show) = live.as_mut() else { continue };
         steer(show);
@@ -509,8 +518,38 @@ fn steer(live: &mut Live) {
     patch::steer(&live.output, &mut live.followers);
 }
 
-fn handle(app: &AppHandle, shared: &Shared, live: &mut Option<Live>, command: Command) {
+fn handle(
+    app: &AppHandle,
+    shared: &Shared,
+    live: &mut Option<Live>,
+    shown: &mut Option<String>,
+    command: Command,
+) {
     let result = match command {
+        Command::ShowList(list) => {
+            *shown = Some(list);
+            return;
+        }
+        Command::Osc { call, reply } => {
+            let result = match live.as_mut() {
+                None if call == osc::Call::Workspaces => Ok(Some(serde_json::json!([]))),
+                None => Err("no show is open".to_string()),
+                Some(show) => {
+                    // The list shown, if it's in this show; else the first.
+                    let list = shown
+                        .clone()
+                        .filter(|l| show.runner.engine.show.cue_lists.iter().any(|c| c.id == *l))
+                        .unwrap_or_else(|| show.first_list.clone());
+                    let answer = osc::answer(&mut show.runner.engine, &list, &call);
+                    let events = show.runner.sync();
+                    send_events(app, &events);
+                    let _ = app.emit("status", status(show));
+                    answer
+                }
+            };
+            let _ = reply.send(result);
+            return;
+        }
         Command::Open {
             loaded,
             patch,
@@ -600,7 +639,9 @@ fn handle(app: &AppHandle, shared: &Shared, live: &mut Option<Live>, command: Co
                 | Command::Edit { .. }
                 | Command::Save { .. }
                 | Command::Detail { .. }
-                | Command::Setup { .. } => unreachable!("handled above"),
+                | Command::Setup { .. }
+                | Command::ShowList(_)
+                | Command::Osc { .. } => unreachable!("handled above"),
             };
             let events = show.runner.sync();
             send_events(app, &events);

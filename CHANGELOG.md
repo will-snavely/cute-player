@@ -14,7 +14,10 @@ a release turns that section into its version's notes (see RELEASING.md).
   (differing ones read Mixed) and changes them all at once, as one undo.
 - Type `+=3` or `-=3` in a number field, or a cue list cell, to change
   each cue from its own value: trim levels, lengthen waits.
-
+- Remote control over OSC (Show → Remote control): run the show from
+  Companion, TouchOSC or a desk with QLab's addresses (`/go`, `/stop`,
+  `/playhead/next`, `/cue/12/start`...), with an optional passcode. Every
+  message is answered with `/reply/...`, as QLab does. Off until turned on.
 ### Fixed
 - A value a field refuses no longer shows its message twice (on Enter,
   and again on leaving the field).

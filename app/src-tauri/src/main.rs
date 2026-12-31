@@ -6,6 +6,7 @@
 
 mod control;
 mod editing;
+mod osc;
 mod video;
 
 use control::{Command, EditView, OpenError, Patch, PatchHow, SaveProblem, ShowView};
@@ -509,6 +510,23 @@ fn ride(
     control.send(Command::Ride { cue, key, db })
 }
 
+/// Listen for remote control (or stop), as the settings say.
+#[tauri::command(async)]
+fn set_osc(
+    app: AppHandle,
+    control: State<'_, Control>,
+    listener: State<'_, osc::Osc>,
+    settings: osc::Settings,
+) -> osc::Status {
+    listener.set(app.clone(), control.0.clone(), settings)
+}
+
+/// The cue list the window shows (remote GO acts on it).
+#[tauri::command]
+fn show_list(control: State<'_, Control>, list: String) -> Result<(), String> {
+    control.send(Command::ShowList(list))
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -518,6 +536,7 @@ fn main() {
             app.manage(Control(control));
             app.manage(shared);
             app.manage(video::Placements::default());
+            app.manage(osc::Osc::default());
             let initial = std::env::args_os()
                 .nth(1)
                 .map(PathBuf::from)
@@ -528,6 +547,8 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             open_show,
+            set_osc,
+            show_list,
             set_patch,
             edit_cue,
             keep_levels,

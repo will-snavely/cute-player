@@ -540,7 +540,33 @@ export const player = {
   /** Save the open show's patch: `audio`, and where its displays show now. */
   savePatchFile: (path: string, title: string, audio: Patch) =>
     invoke<void>("save_patch_file", { path, title, audio }),
+  /** Listen for remote control over OSC, or stop (settings kept per computer). */
+  setOsc: (settings: OscSettings) => invoke<OscStatus>("set_osc", { settings }),
+  /** The cue list shown: remote GO and standby moves act on it. */
+  showList: (list: string) => invoke<void>("show_list", { list }),
 };
+
+/** Remote control (OSC) settings, kept on this computer. */
+export interface OscSettings {
+  enabled: boolean;
+  port: number;
+  /** Blank: anyone on the network may control the show. */
+  passcode: string;
+}
+
+export interface OscStatus {
+  listening: boolean;
+  port: number;
+  /** Why it isn't listening (the port in use...). */
+  error: string | null;
+  /** This computer's address on the network, to send to. */
+  address: string | null;
+}
+
+/** Each remote command received, as a line for the log. */
+export function onOsc(f: (line: string) => void): Promise<UnlistenFn> {
+  return listen<string>("osc", (e) => f(e.payload));
+}
 
 export function onStatus(f: (s: Status) => void): Promise<UnlistenFn> {
   return listen<Status>("status", (e) => f(e.payload));
