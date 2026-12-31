@@ -1215,6 +1215,98 @@ tr.paused .fill {
 .side-running > p {
   margin: 0;
 }
+/* Shortcuts: as tall as its list, up to a third of the pane, then it scrolls. */
+.side-shortcuts {
+  flex: 0 1 auto;
+  max-height: 33%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 0 1rem 0.5rem;
+  border-top: 1px solid var(--line);
+}
+.side-shortcuts .panel-bar {
+  padding: 0.4rem 0 0.3rem;
+}
+.side-shortcuts > p {
+  margin: 0.2rem 0;
+}
+.shortcut-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  min-height: 0;
+}
+.shortcut-item {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  width: 100%;
+  padding: 0.25rem 0.4rem;
+  font: inherit;
+  font-size: 0.9rem;
+  color: var(--text);
+  text-align: left;
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.shortcut-item:hover {
+  background: var(--panel-2);
+}
+.shortcut-item kbd {
+  flex: 0 0 auto;
+  min-width: 2.2rem;
+  text-align: center;
+}
+.shortcut-item.clash kbd {
+  border-color: #c9a227;
+  color: #e8c547;
+}
+.shortcut-cue {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.shortcut-running {
+  color: var(--accent);
+  font-size: 0.7rem;
+}
+/* The inspector's Shortcut box: a key to click, then press. */
+.inspector .shortcut-row {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+.shortcut-key {
+  font: inherit;
+  min-width: 6rem;
+  padding: 0.3rem 0.6rem;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  cursor: pointer;
+  text-align: left;
+}
+.shortcut-key.none {
+  color: var(--muted);
+}
+.shortcut-key.waiting {
+  border-color: #e8a33d;
+  color: #e8a33d;
+}
+.shortcut-key:disabled {
+  cursor: default;
+  opacity: 0.7;
+}
+.shortcut-clear {
+  padding: 0.1rem 0.45rem;
+}
 /* The Log: the height its handle was dragged to (giving way to Running when the window is short). */
 .side-log {
   flex: 0 1 auto;

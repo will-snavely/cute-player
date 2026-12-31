@@ -58,6 +58,9 @@ pub enum Command {
         list: String,
         cue: Option<String>,
     },
+    /// A key pressed in the window: starts the cues it's the shortcut of
+    /// (their hotkey triggers), not moving the standby.
+    Key(String),
     /// Ride a running cue's level live ("level" or "outputs.{output}.level"):
     /// this playback only, not the show (see `Change::Keep`).
     Ride {
@@ -400,6 +403,9 @@ pub struct CueView {
     /// The action's length when it can be known ahead: None for loops, groups and so on.
     pub duration: Option<f64>,
     pub target: Option<String>,
+    /// Its keyboard shortcuts (hotkey triggers), normalized: `shift+t`. The
+    /// window edits the first.
+    pub hotkeys: Vec<String>,
 }
 
 #[derive(Serialize, Clone)]
@@ -628,6 +634,7 @@ fn handle(
                 Command::Pause(id) => engine.pause(&id),
                 Command::Resume(id) => engine.resume(&id),
                 Command::Standby { list, cue } => engine.set_playhead(&list, cue.as_deref()),
+                Command::Key(key) => engine.key(&key),
                 // A fader moved just as its cue ended is nothing to report.
                 Command::Ride { cue, key, db } if engine.active().contains(&cue) => {
                     engine.ride(&cue, &key, db)
@@ -1477,6 +1484,14 @@ fn rows(cues: &[Cue], depth: usize, media: &LoadedMedia) -> Vec<CueView> {
             },
             duration,
             target,
+            hotkeys: cue
+                .triggers
+                .iter()
+                .filter_map(|t| match t {
+                    cute_engine::show::Trigger::Hotkey(key) => Some(key.clone()),
+                    _ => None,
+                })
+                .collect(),
         });
         out.extend(rows(cue.children(), depth + 1, media));
     }

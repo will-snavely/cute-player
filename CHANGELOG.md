@@ -10,6 +10,10 @@ a release turns that section into its version's notes (see RELEASING.md).
 ## [Unreleased]
 
 ### Added
+- Cue shortcuts: give a cue a key in the inspector (click Shortcut, press
+  the keys); pressing it starts the cue, even locked, without moving the
+  standby. Saved in the show as the cue's hotkey trigger. A Shortcuts panel
+  in the right pane lists them all.
 - Right-click a cue (or a group) to duplicate, group, ungroup or delete
   it, or the cues selected with it.
 - With several cues selected, the inspector shows the fields they share

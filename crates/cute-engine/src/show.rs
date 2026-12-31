@@ -627,6 +627,57 @@ pub fn parse_level(value: &Value) -> std::result::Result<f64, String> {
 }
 
 /// 'Shift+T' -> 'shift+t', with modifiers in the order ctrl, alt, shift, cmd.
+/// A key as cute takes it, normalized ('Shift+T' -> 'shift+t'), or why not:
+/// modifiers shift, ctrl, alt, cmd (and their other names), then one
+/// character or a named key (space, return, tab, f1...).
+pub fn check_key(key: &str) -> std::result::Result<String, String> {
+    const NAMED: [&str; 16] = [
+        "space",
+        "return",
+        "enter",
+        "tab",
+        "escape",
+        "delete",
+        "backspace",
+        "plus",
+        "up",
+        "down",
+        "left",
+        "right",
+        "home",
+        "end",
+        "pageup",
+        "pagedown",
+    ];
+    let lower = key.trim().to_lowercase();
+    let mut parts: Vec<&str> = lower.split('+').map(str::trim).collect();
+    let last = parts.pop().unwrap_or("");
+    if last.is_empty() {
+        return Err(format!("{key:?} has no key; write a plus as 'plus'"));
+    }
+    for m in &parts {
+        if ![
+            "shift", "ctrl", "control", "alt", "option", "opt", "cmd", "command",
+        ]
+        .contains(m)
+        {
+            return Err(format!(
+                "unknown modifier {m:?}: use shift, ctrl, alt or cmd"
+            ));
+        }
+    }
+    let function = last
+        .strip_prefix('f')
+        .and_then(|n| n.parse::<u8>().ok())
+        .is_some_and(|n| (1..=20).contains(&n));
+    if last.chars().count() != 1 && !NAMED.contains(&last) && !function {
+        return Err(format!(
+            "unknown key {last:?}: use one character or a named key (space, return, tab, escape, delete, up, f1...)"
+        ));
+    }
+    Ok(normalize_key(&lower))
+}
+
 pub fn normalize_key(key: &str) -> String {
     let lower = key.trim().to_lowercase();
     let mut parts: Vec<&str> = lower.split('+').map(str::trim).collect();

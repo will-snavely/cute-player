@@ -372,6 +372,18 @@ Open a show (or drop it on the window), and run it:
   saving over it, and what was there is kept as the `.bak`. The new file is
   written beside the old and then moved over it, so a crash never leaves
   half a show.
+- **Cue shortcuts:** a cue's **Shortcut** (the inspector's Basics, with
+  editing unlocked: click it, then press the keys) starts that cue when
+  pressed, as a hotkey trigger does in cute: the standby stays where it is,
+  and it works with the lock on. It's written in the show as the cue's
+  `{type: hotkey, key: shift+t}` trigger (one per cue here; more written in
+  the file are kept, and its other triggers too), so it goes with the show,
+  is undone with Ctrl+Z and written by Save. The player's own keys are
+  refused (Space, Esc, arrows, Delete, Tab, Enter, Ctrl+O, S, Z, Y, D, G,
+  A); a key two cues share starts both, with a warning when it's given.
+  Keys typed into a field stay in the field. **Shortcuts**, between Running
+  and the Log, lists every shortcut in the show (clicking one selects its
+  cue; a shared key is marked in amber).
 - **Remote control (OSC):** Show → Remote control (OSC)… lets a controller
   on the network (Companion, TouchOSC, a lighting desk) run the show by OSC
   messages over UDP, with QLab's addresses, so one set up for QLab mostly

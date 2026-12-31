@@ -16,6 +16,8 @@ export interface CueRow {
   continue: Continue;
   duration: number | null;
   target: string | null;
+  /** Its keyboard shortcuts as cute names them (`shift+t`); the first is the one edited. */
+  hotkeys: string[];
 }
 
 export interface CueListView {
@@ -58,6 +60,8 @@ export type EditRequest =
   /** The same field on several cues at once (one undo). */
   | { kind: "field_all"; cues: string[]; path: string[]; value: unknown }
   | { kind: "field_each"; path: string[]; values: { cue: string; value: unknown }[] }
+  /** Set a cue's keyboard shortcut (its first hotkey trigger); null removes it. */
+  | { kind: "hotkey"; cue: string; key: string | null }
   /** Set one of a cue's sends; null removes it. `matrix`: output channel -> [file channel, level][]. */
   | { kind: "send"; cue: string; output: string; send: Send | null }
   /** Set all of a cue's sends, in order (one undo); [] plays it to the show's first output. */
@@ -84,6 +88,7 @@ export interface CueDetail {
   post_wait: number;
   continue: Continue;
   target: string | null;
+  hotkeys: string[];
   /** For cues with sound (audio, video). */
   sound: SoundDetail | null;
   fade: FadeDetail | null;
@@ -517,6 +522,8 @@ export const player = {
   pause: (cue: string) => invoke<void>("pause", { cue }),
   resume: (cue: string) => invoke<void>("resume", { cue }),
   standby: (list: string, cue: string | null) => invoke<void>("standby", { list, cue }),
+  /** A key pressed (as cute names it): starts the cues it's the shortcut of. */
+  pressKey: (key: string) => invoke<void>("press_key", { key }),
   /** Ride a running cue's level live: this playback only, not the show. */
   ride: (cue: string, key: string, db: Level) =>
     invoke<void>("ride", { cue, key, db: db === "-inf" ? null : db }),

@@ -15,6 +15,8 @@ export interface Layout {
   /** The Log's height under Running, in pixels. */
   logHeight: number;
   logOpen: boolean;
+  /** The cue shortcuts list, between Running and the Log. */
+  shortcutsOpen: boolean;
 }
 
 export const DEFAULT_LAYOUT: Layout = {
@@ -24,6 +26,7 @@ export const DEFAULT_LAYOUT: Layout = {
   bottomOpen: true,
   logHeight: 220,
   logOpen: true,
+  shortcutsOpen: true,
 };
 
 /** The smallest a panel is dragged to; the cue list (and Running) always keep some room (CSS keeps that). */
@@ -43,6 +46,7 @@ function savedLayout(): Layout {
       bottomOpen: bool(saved.bottomOpen, DEFAULT_LAYOUT.bottomOpen),
       logHeight: num(saved.logHeight, DEFAULT_LAYOUT.logHeight, MIN_LOG),
       logOpen: bool(saved.logOpen, DEFAULT_LAYOUT.logOpen),
+      shortcutsOpen: bool(saved.shortcutsOpen, DEFAULT_LAYOUT.shortcutsOpen),
     };
   } catch {
     return DEFAULT_LAYOUT;

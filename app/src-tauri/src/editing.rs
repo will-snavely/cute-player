@@ -42,6 +42,8 @@ pub enum EditRequest {
     },
     /// Set all of a cue's sends, in order (none: the show's first output).
     Sends { cue: String, sends: Vec<NamedSend> },
+    /// Set (or, with none, remove) a cue's keyboard shortcut.
+    Hotkey { cue: String, key: Option<String> },
 }
 
 #[derive(Deserialize)]
@@ -121,6 +123,7 @@ impl From<EditRequest> for Edit {
                 output,
                 send: send.map(SendEdit::from),
             },
+            EditRequest::Hotkey { cue, key } => Edit::Hotkey { cue, key },
             EditRequest::Sends { cue, sends } => Edit::Sends {
                 cue,
                 sends: sends
@@ -379,6 +382,8 @@ pub struct CueDetail {
     pub continue_mode: &'static str,
     /// The cue it acts on (fades, starts, stops, pauses).
     pub target: Option<String>,
+    /// Its keyboard shortcuts (hotkey triggers), normalized; the inspector edits the first.
+    pub hotkeys: Vec<String>,
     /// For cues with sound (audio, video).
     pub sound: Option<SoundDetail>,
     pub fade: Option<FadeDetail>,
@@ -609,6 +614,14 @@ pub fn detail(doc: &Document, media: &LoadedMedia, id: &str) -> Result<CueDetail
             ContinueMode::AutoFollow => "auto_follow",
         },
         target,
+        hotkeys: cue
+            .triggers
+            .iter()
+            .filter_map(|t| match t {
+                cute_engine::show::Trigger::Hotkey(key) => Some(key.clone()),
+                _ => None,
+            })
+            .collect(),
         sound,
         fade,
         code: match &cue.kind {

@@ -2,6 +2,7 @@
 // with several selected, the fields they share (see Several.tsx).
 import { useEffect, useRef, useState } from "react";
 import type { Continue, CueDetail, EditRequest, Level, Matrix, OutputDetail, Send } from "./api";
+import { keyCapture, keyLabel, keyName } from "./keys";
 import {
   CuesContext,
   KEEP,
@@ -288,6 +289,7 @@ export function Inspector({
   onProblem,
   targetLabel,
   targets,
+  onShortcut,
 }: {
   /** The cue shown, or several selected together (their shared fields). */
   details: CueDetail[];
@@ -300,6 +302,8 @@ export function Inspector({
   targetLabel: (id: string) => string;
   /** Cues a fade can act on: id and label, in show order. */
   targets: { id: string; label: string }[];
+  /** Set (null: remove) a cue's keyboard shortcut; none: not shown (several cues). */
+  onShortcut?: (cue: string, key: string | null) => void;
 }) {
   const detail = details[0];
   const several = details.length > 1;
@@ -435,6 +439,13 @@ export function Inspector({
                 locked={locked}
                 onChange={(on) => void field(["armed"], on ? null : false)}
               />
+              {!several && onShortcut && (
+                <ShortcutBox
+                  keys={detail.hotkeys}
+                  locked={locked}
+                  onSet={(key) => onShortcut(detail.id, key)}
+                />
+              )}
             </div>
             {!several && detail.media && (
               <div className="inspector-file">
@@ -1581,5 +1592,82 @@ function MatrixGrid({
         )}
       </div>
     </div>
+  );
+}
+
+/**
+ * A cue's keyboard shortcut: click, then press the keys. Esc still stops
+ * all (from anywhere), and leaves the shortcut as it was; so does clicking
+ * away. Extra shortcuts written in the show file are kept, and noted.
+ */
+function ShortcutBox({
+  keys,
+  locked,
+  onSet,
+}: {
+  keys: string[];
+  locked: boolean;
+  onSet: (key: string | null) => void;
+}) {
+  const [waiting, setWaiting] = useState(false);
+  const button = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!waiting) return;
+    keyCapture.active = true;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setWaiting(false);
+        return;
+      }
+      const name = keyName(e);
+      if (!name) return; // a modifier alone: wait for the key
+      e.preventDefault();
+      e.stopPropagation();
+      setWaiting(false);
+      onSet(name);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      keyCapture.active = false;
+      window.removeEventListener("keydown", onKey, true);
+    };
+  }, [waiting, onSet]);
+  useEffect(() => {
+    if (locked) setWaiting(false);
+  }, [locked]);
+  const key = keys[0] ?? null;
+  return (
+    <label className="shortcut">
+      <span>Shortcut</span>
+      <span className="shortcut-row">
+        <button
+          ref={button}
+          type="button"
+          aria-label="Shortcut"
+          className={waiting ? "shortcut-key waiting" : key ? "shortcut-key" : "shortcut-key none"}
+          disabled={locked}
+          title="Click, then press the keys that start this cue (Esc or clicking away: keep it as it is)"
+          onClick={() => setWaiting((w) => !w)}
+          onBlur={() => setWaiting(false)}
+        >
+          {waiting ? "Press a key…" : key ? keyLabel(key) : "None"}
+        </button>
+        {key && !locked && !waiting && (
+          <button
+            type="button"
+            className="quiet shortcut-clear"
+            aria-label="Remove shortcut"
+            title="Remove the shortcut"
+            onMouseDown={(e) => e.preventDefault()} // keep focus off: Space stays GO
+            onClick={() => onSet(null)}
+          >
+            ×
+          </button>
+        )}
+      </span>
+      {keys.length > 1 && (
+        <span className="muted small">Also {keys.slice(1).map(keyLabel).join(", ")} (from the show file)</span>
+      )}
+    </label>
   );
 }
