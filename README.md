@@ -370,6 +370,23 @@ Open a show (or drop it on the window), and run it:
   saving over it, and what was there is kept as the `.bak`. The new file is
   written beside the old and then moved over it, so a crash never leaves
   half a show.
+- **Remote control (OSC):** Show → Remote control (OSC)… lets a controller
+  on the network (Companion, TouchOSC, a lighting desk) run the show by OSC
+  messages over UDP, with QLab's addresses, so one set up for QLab mostly
+  works as it is: `/go`, `/stop` (twice: at once), `/hardStop`, `/pause`,
+  `/resume`, `/playhead/next` and `/playhead/previous`, `/select/{number}`,
+  `/cue/{number}/start` (also stop, pause, resume), and questions:
+  `/cue/{number}/name` (also number, type, uniqueID, isRunning; `playhead`
+  for the standby cue), `/runningCues`, `/workspaces`, `/version`. A
+  `/workspace/{id}/` in front is allowed. GO and standby moves act on the
+  list shown. Every message is answered, to the sender, with
+  `/reply/{address}` and a JSON string (`status` ok, error or denied, and
+  `data`), as QLab answers. It's show control only: nothing edits the show.
+  Off until turned on; the port (53000, QLab's, by default) and an optional
+  passcode are kept on this computer. With a passcode, a controller sends
+  `/connect {passcode}` first, and until then its commands are denied. The
+  header shows **OSC :53000** while it listens, and commands received go in
+  the Log.
 
 One control thread owns the engine and the sound device, as the command line
 does; the window only sends it commands and draws what it reports (about 30

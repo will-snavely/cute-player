@@ -6,6 +6,7 @@ import {
   errorText,
   onCueEvent,
   onError,
+  onOsc,
   onStatus,
   player,
   type CueDetail,
@@ -16,6 +17,8 @@ import {
   type EditRequest,
   type EditView,
   type OpenError,
+  type OscSettings,
+  type OscStatus,
   type Patch,
   type PatchFileView,
   type Run,
@@ -33,6 +36,7 @@ import { Levels } from "./Levels";
 import { Menu, MenuBar, MenuItem, MenuNote, MenuSeparator } from "./Menu";
 import { Chevron, LockToggle, MIN_BOTTOM, MIN_LOG, MIN_SIDE, PanelToggle, Splitter, useLayout } from "./Panels";
 import { PatchDialog } from "./PatchDialog";
+import { OSC_DEFAULTS, OscDialog } from "./OscDialog";
 import { ShortcutsDialog } from "./ShortcutsDialog";
 import { ShowSetupDialog } from "./ShowSetupDialog";
 
@@ -42,6 +46,16 @@ const RECENT_KEY = "cute-player.recent";
 const PATCHES_KEY = "cute-player.patches";
 const DISPLAY_PATCHES_KEY = "cute-player.display-patches";
 const STREAM_KEY = "cute-player.stream-over";
+/** Remote control (OSC) settings: this computer's, not the show's. */
+const OSC_KEY = "cute-player.osc";
+
+function savedOsc(): OscSettings {
+  try {
+    return { ...OSC_DEFAULTS, ...(JSON.parse(localStorage.getItem(OSC_KEY) ?? "{}") as Partial<OscSettings>) };
+  } catch {
+    return OSC_DEFAULTS;
+  }
+}
 
 /** Sounds longer than this many seconds stream from disk; null: none do. */
 const STREAM_CHOICES: [number | null, string][] = [
@@ -179,6 +193,8 @@ interface Notice {
 export default function App() {
   const [show, setShow] = useState<ShowView | null>(null);
   const [status, setStatus] = useState<Status | null>(null);
+  /** The show time last reported, for log lines that come between statuses. */
+  const statusTime = useRef(0);
   const [listId, setListId] = useState<string | null>(null);
   const [opening, setOpening] = useState<string | null>(null);
   const [notices, setNotices] = useState<Notice[]>([]);
@@ -203,6 +219,9 @@ export default function App() {
   const [patching, setPatching] = useState(false);
   const [showingKeys, setShowingKeys] = useState(false);
   const [settingUp, setSettingUp] = useState(false);
+  const [oscSettings, setOscSettings] = useState<OscSettings>(savedOsc);
+  const [oscStatus, setOscStatus] = useState<OscStatus | null>(null);
+  const [showingOsc, setShowingOsc] = useState(false);
   /** The display patch dialog's view, while it's open. */
   const [displayPatching, setDisplayPatching] = useState<DisplayPatchView | null>(null);
   /** A display patch dialog to open once the device patch dialog closes. */
@@ -345,9 +364,13 @@ export default function App() {
 
   useEffect(() => {
     const off = [
-      onStatus(setStatus),
+      onStatus((s) => {
+        statusTime.current = s.now;
+        setStatus(s);
+      }),
       onError(notify),
-      onCueEvent((e) => {
+      // Remote commands, logged as they come (questions aren't: controllers ask often).
+      onOsc((line) => setLog((l) => [...l.slice(-199), `${clock(statusTime.current)}  ${"osc".padEnd(8)} ${line}`])),      onCueEvent((e) => {
         if (e.kind === "action" || e.kind === "playhead" || !e.cue) return;
         const s = showRef.current;
         const row = s?.lists.flatMap((l) => l.cues).find((c) => c.id === e.cue);
@@ -690,6 +713,35 @@ export default function App() {
   }, [load]);
 
   const list = show?.lists.find((l) => l.id === listId) ?? show?.lists[0] ?? null;
+
+  // Remote GO and standby moves act on the list shown.
+  const shownList = list?.id;
+  useEffect(() => {
+    if (shownList) void player.showList(shownList).catch(() => {});
+  }, [shownList]);
+
+  /** Listen for remote control (or stop) as the settings say, and keep them. */
+  const applyOsc = useCallback(
+    async (settings: OscSettings, keep = true) => {
+      if (keep) {
+        localStorage.setItem(OSC_KEY, JSON.stringify(settings));
+        setOscSettings(settings);
+      }
+      try {
+        const s = await player.setOsc(settings);
+        setOscStatus(s);
+        if (s.error) notify(`Remote control: ${s.error}`);
+      } catch (e) {
+        notify(`Remote control: ${errorText(e)}`);
+      }
+    },
+    [notify],
+  );
+  // Listening, if it was left on, from the start.
+  useEffect(() => {
+    const s = savedOsc();
+    if (s.enabled) void applyOsc(s, false);
+  }, [applyOsc]);
   const warnings = show ? [...show.warnings, ...show.display_warnings] : [];
   const showPath = show?.path;
   useEffect(() => setWarningsOpen(false), [showPath]);
@@ -1308,6 +1360,13 @@ export default function App() {
             >
               Save patch…
             </MenuItem>
+            <MenuSeparator />
+            <MenuItem
+              onSelect={() => setShowingOsc(true)}
+              title="Run the show from a controller on the network, by OSC (QLab's addresses)"
+            >
+              Remote control (OSC)…
+            </MenuItem>
           </Menu>
 
           <Menu name="Edit">
@@ -1563,11 +1622,27 @@ export default function App() {
           </div>
         )}
         <div className="spacer" />
+        {oscStatus?.listening && (
+          <button
+            className="osc-note"
+            onClick={() => setShowingOsc(true)}
+            title={`Listening for remote control (OSC)${oscStatus.address ? ` at ${oscStatus.address}` : ""}, port ${oscStatus.port}${oscSettings.passcode ? ", with a passcode" : ", no passcode"}`}
+          >
+            OSC :{oscStatus.port}
+          </button>
+        )}
         {status && <div className="showclock">{clock(status.now)}</div>}
       </header>
 
       {showingKeys && <ShortcutsDialog onClose={() => setShowingKeys(false)} />}
-
+      {showingOsc && (
+        <OscDialog
+          settings={oscSettings}
+          status={oscStatus}
+          onApply={(s) => void applyOsc(s)}
+          onClose={() => setShowingOsc(false)}
+        />
+      )}
       {columnsMenu && (
         <ColumnsMenu
           at={columnsMenu}

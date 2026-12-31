@@ -251,6 +251,25 @@ code {
   font-size: 1.3rem;
   font-weight: 600;
 }
+/* Listening for remote control: a quiet note by the clock (opens the dialog). */
+.osc-note {
+  flex-shrink: 0;
+  white-space: nowrap;
+  font: inherit;
+  font-size: 0.8rem;
+  color: var(--muted);
+  background: none;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 0.1rem 0.6rem;
+  cursor: pointer;
+}
+.osc-note:hover {
+  color: var(--text);
+}
+.setup-form input.invalid {
+  border-color: #d9534f;
+}
 
 .banner {
   padding: 0.4rem 1rem;
