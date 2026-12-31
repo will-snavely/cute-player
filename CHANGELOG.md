@@ -9,6 +9,8 @@ a release turns that section into its version's notes (see RELEASING.md).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-31
+
 ### Added
 - Resize the inspector and Running & Log by dragging their edges, and fold
   either to a strip. The layout is remembered on this computer.
@@ -124,7 +126,8 @@ The first alpha. Reads cute show files (format version 1).
 - `cute-player check`, `run`, `render` and `devices`, with the same device
   patch as the app.
 
-[Unreleased]: https://github.com/will-snavely/cute-player/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/will-snavely/cute-player/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/will-snavely/cute-player/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/will-snavely/cute-player/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/will-snavely/cute-player/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/will-snavely/cute-player/releases/tag/v0.1.0
