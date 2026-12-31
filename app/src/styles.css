@@ -971,6 +971,62 @@ table.cues th.mark {
 table.cues thead {
   cursor: context-menu;
 }
+/* A cell being typed in: the box fills it, the row keeps its height and the
+   text stays where it was. */
+table.cues td.editing {
+  padding-top: 0;
+  padding-bottom: 0;
+  padding-right: 0.25rem;
+  padding-left: 0.25rem;
+  overflow: visible;
+}
+.cell-input {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0.4rem 0.25rem;
+  border: none;
+  border-radius: 3px;
+  outline: 1px solid var(--accent);
+  background: #14161b;
+  color: inherit;
+  font: inherit;
+  line-height: inherit;
+}
+.cell-input.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+/* The Continue cell, unlocked: plain text until the pointer is on it. */
+.cell-select {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 100%;
+  margin: -0.15rem 0;
+  padding: 0.15rem 1.1rem 0.15rem 0.25rem;
+  margin-left: -0.25rem;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: transparent no-repeat right 0.3rem center / 0.5rem;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.cell-select:hover,
+.cell-select:focus-visible {
+  border-color: #3a3f4b;
+  background-color: #1c1f26;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23aab' stroke-width='1.5'/%3E%3C/svg%3E");
+}
+/* No continue mode: blank, as locked, until the pointer is on it. */
+.cell-select.none:not(:hover):not(:focus-visible) {
+  color: transparent;
+}
+.cell-select option {
+  background: #1c1f26;
+  color: #e6e6e6;
+}
 .col-handle {
   position: absolute;
   top: 0;

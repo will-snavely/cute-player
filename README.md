@@ -274,7 +274,13 @@ Open a show (or drop it on the window), and run it:
   it fades: level, rate, the sends (each one's level, and its matrix
   crosspoints, the same grid), and for pictures opacity, position, scale
   and rotation. A blank one isn't faded. Fields keep a change on Enter or when you leave them
-  (Ctrl+Enter in notes). The **Cue** menu adds a cue after the selected one
+  (Ctrl+Enter in notes). **In the cue list**, unlocked: double-click a
+  cue's number, name, pre- or post-wait, or a wait's or a fade's length to
+  type a new one (Enter or clicking away keeps it, Tab keeps it and moves
+  to the next cell, Esc leaves it as it was, and stops the show as it
+  always does), and click the Continue cell for a menu of continue modes.
+  On a row among several selected, a wait, length or continue mode goes to
+  all of them (lengths only to waits and fades), as one undo. The **Cue** menu adds a cue after the selected one
   (audio, video and image cues ask for their file; fade, start, stop and
   pause cues act on the selected cue), numbered to fit (after 3, 4 if
   that's free, else 3.5), and **Delete** deletes the selected cue, a group

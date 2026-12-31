@@ -16,6 +16,12 @@ pub enum EditRequest {
         path: Vec<String>,
         value: Option<serde_json::Value>,
     },
+    /// The same, on several cues at once (one undo).
+    FieldAll {
+        cues: Vec<String>,
+        path: Vec<String>,
+        value: Option<serde_json::Value>,
+    },
     /// Set (or, with none, remove) one of a cue's sends.
     Send {
         cue: String,
@@ -83,6 +89,11 @@ impl From<EditRequest> for Edit {
         match request {
             EditRequest::Field { cue, path, value } => Edit::Field {
                 cue,
+                path,
+                value: value.as_ref().map(edit::from_json),
+            },
+            EditRequest::FieldAll { cues, path, value } => Edit::FieldAll {
+                cues,
                 path,
                 value: value.as_ref().map(edit::from_json),
             },
