@@ -30,6 +30,7 @@ const GROUPS: { title: string; note?: string; keys: [string, string][] }[] = [
       ["Alt+↑  Alt+↓", "Move the selected cues up or down"],
       ["Drag a cue", "Move it (and the others selected with it)"],
       ["Ctrl+D", "Duplicate the selected cues"],
+      ["Right-click a cue", "Duplicate, group, ungroup or delete it (and the others selected)"],
       ["Ctrl+G", "Group the selected cues"],
       ["Ctrl+Shift+G", "Ungroup"],
       ["Delete", "Delete the selected cues"],

@@ -10,6 +10,8 @@ a release turns that section into its version's notes (see RELEASING.md).
 ## [Unreleased]
 
 ### Added
+- Right-click a cue (or a group) to duplicate, group, ungroup or delete
+  it, or the cues selected with it.
 - With several cues selected, the inspector shows the fields they share
   (differing ones read Mixed) and changes them all at once, as one undo.
 - Type `+=3` or `-=3` in a number field, or a cue list cell, to change
