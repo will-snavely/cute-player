@@ -30,6 +30,7 @@ import {
 import { CellEditor, Change, ContinueSelect, NotAChange, cellField, editableColumn, sharedColumn } from "./CueCells";
 import { KEEP } from "./Several";
 import { ColumnHandle, ColumnsMenu, MARK_WIDTH, useColumns, type ColumnId } from "./Columns";
+import { CueMenu, type CueMenuItem } from "./CueMenu";
 import { DisplayPatchDialog } from "./DisplayPatchDialog";
 import { Inspector } from "./Inspector";
 import { Levels } from "./Levels";
@@ -210,6 +211,9 @@ export default function App() {
   /** Where the cue list header was right-clicked: the columns menu, while it's open. */
   const [columnsMenu, setColumnsMenu] = useState<{ x: number; y: number } | null>(null);
   const closeColumnsMenu = useCallback(() => setColumnsMenu(null), []);
+  /** The right-click menu on a cue, where it was opened. */
+  const [cueMenu, setCueMenu] = useState<{ x: number; y: number; cue: string } | null>(null);
+  const closeCueMenu = useCallback(() => setCueMenu(null), []);
   const [missing, setMissing] = useState<{ path: string; error: Extract<OpenError, { kind: "missing_media" }> } | null>(
     null,
   );
@@ -1643,6 +1647,70 @@ export default function App() {
           onClose={() => setShowingOsc(false)}
         />
       )}
+      {cueMenu && show && (
+        <CueMenu
+          at={cueMenu}
+          note={
+            !unlocked
+              ? "Editing is locked."
+              : anythingRunning
+                ? "Stop the show to change cues."
+                : opening !== null
+                  ? "Opening a show…"
+                  : undefined
+          }
+          items={((): CueMenuItem[] => {
+            const off = !canRestructure || selection.length === 0;
+            const items: CueMenuItem[] = [];
+            if (!unlocked)
+              items.push({
+                label: "Unlock editing",
+                title: "Allow editing cues; lock it again for the show",
+                onSelect: () => {
+                  const cue = cueMenu.cue;
+                  toggleLock();
+                  // Then the menu's cue is the one selected, not the standby.
+                  setSelected(cue);
+                  setPicked([]);
+                  anchor.current = cue;
+                },
+              });
+            items.push(
+              {
+                label: several ? `Duplicate ${selection.length} cues` : "Duplicate",
+                shortcut: "Ctrl+D",
+                title: "A copy just after (a group with its cues)",
+                disabled: off,
+                onSelect: duplicateCue,
+                separated: !unlocked,
+              },
+              {
+                label: several ? `Group ${selection.length} cues` : "Group",
+                shortcut: "Ctrl+G",
+                disabled: off,
+                onSelect: groupCue,
+              },
+            );
+            if (selectedGroups.length > 0)
+              items.push({
+                label: selectedGroups.length > 1 ? `Ungroup ${selectedGroups.length} groups` : "Ungroup",
+                shortcut: "Ctrl+Shift+G",
+                disabled: off,
+                onSelect: ungroupCue,
+              });
+            items.push({
+              label: several ? `Delete ${selection.length} cues` : "Delete",
+              shortcut: "Delete",
+              disabled: off,
+              onSelect: deleteCue,
+              separated: true,
+            });
+            return items;
+          })()}
+          onClose={closeCueMenu}
+        />
+      )}
+
       {columnsMenu && (
         <ColumnsMenu
           at={columnsMenu}
@@ -1920,6 +1988,19 @@ export default function App() {
                           if (unlocked && sel.length > 1 && sel.includes(c.id))
                             clickTimer.current = window.setTimeout(choose, 300);
                           else choose();
+                        }}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          cancelClick();
+                          // A cue outside the selection is chosen first, as a click would
+                          // (locked, nothing moves: a stray right-click mid-show is harmless).
+                          if (unlocked && !selectionRef.current.includes(c.id)) {
+                            setSelected(c.id);
+                            setPicked([]);
+                            anchor.current = c.id;
+                            call(player.standby(list.id, c.id));
+                          }
+                          setCueMenu({ x: e.clientX, y: e.clientY, cue: c.id });
                         }}
                         onDoubleClick={(e) => {
                           if (!unlocked) return;

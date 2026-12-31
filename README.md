@@ -292,7 +292,9 @@ Open a show (or drop it on the window), and run it:
   with its cues: the copies get new ids and numbers after it, and a target
   or trigger inside a copied group points at the copies. **Ctrl+G** puts
   the selected cue in a new group, **Ctrl+Shift+G** replaces a group with
-  its cues. **Change…** by the file in the Basics tab gives a media cue
+  its cues. **Right-click a cue** for the same: Duplicate, Group, Ungroup
+  and Delete, on the cues selected (a cue outside them is chosen first;
+  locked, it offers Unlock editing and moves nothing). **Change…** by the file in the Basics tab gives a media cue
   another file (its `source` and `sha256`, about the old file, go).
   **Drop media files** from your file manager, with the lock off and
   nothing running: on the cue list, each becomes an audio, video or image
