@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import type { Continue, CueRow } from "./api";
 import type { ColumnId } from "./Columns";
 import { durationValue, secondsText } from "./Inspector";
+import { KEEP, LIMITS, changed, relative, seconds } from "./Several";
 
 /** Which columns a double-click edits, for a cue of this kind. */
 export function editableColumn(col: ColumnId, cue: CueRow): boolean {
@@ -22,6 +23,31 @@ export function editableColumn(col: ColumnId, cue: CueRow): boolean {
   }
 }
 
+/** A change typed as += or -=: each cue's new value from its own (KEEP: left as it is). */
+export class Change {
+  constructor(readonly of: (cue: CueRow | undefined) => unknown) {}
+}
+
+/** Typed text that reads as a change, but whose amount doesn't. */
+export class NotAChange {
+  constructor(readonly text: string) {}
+}
+
+/** A time typed in a cell: a value to set, or a change (+= / -=) to each cue's own. */
+function timeValue(read: (cue: CueRow) => number | null, zero: null | 0) {
+  return (t: string): unknown => {
+    const by = relative(t, seconds);
+    if (by === null) return durationValue(t);
+    if (by === undefined) return new NotAChange(t);
+    return new Change((cue) => {
+      const v = cue ? read(cue) : null;
+      if (v === null) return KEEP;
+      const n = changed(v, by, LIMITS.time);
+      return n === 0 ? zero : n;
+    });
+  };
+}
+
 /** What a column edits: the cue's field, the text it shows to start with, and the value typed text makes. */
 export function cellField(col: ColumnId, cue: CueRow): { path: string[]; text: string; value: (t: string) => unknown } {
   switch (col) {
@@ -30,11 +56,16 @@ export function cellField(col: ColumnId, cue: CueRow): { path: string[]; text: s
     case "name":
       return { path: ["name"], text: cue.name, value: (t) => (t.trim() === "" ? null : t) };
     case "pre":
-      return { path: ["pre_wait"], text: secondsText(cue.pre_wait), value: durationValue };
+      return { path: ["pre_wait"], text: secondsText(cue.pre_wait), value: timeValue((c) => c.pre_wait, null) };
     case "post":
-      return { path: ["post_wait"], text: secondsText(cue.post_wait), value: durationValue };
+      return { path: ["post_wait"], text: secondsText(cue.post_wait), value: timeValue((c) => c.post_wait, null) };
     default:
-      return { path: ["duration"], text: secondsText(cue.duration ?? 0), value: durationValue };
+      // A fade's duration stays written at 0 (blank would mean its 5 s default).
+      return {
+        path: ["duration"],
+        text: secondsText(cue.duration ?? 0),
+        value: timeValue((c) => c.duration, cue.kind === "fade" ? 0 : null),
+      };
   }
 }
 
@@ -83,7 +114,9 @@ export function CellEditor({
       className={numeric ? "cell-input num" : "cell-input"}
       aria-label={label}
       value={value}
-      title={numeric ? "Seconds, or 500ms, 1:23.5; blank removes it" : undefined}
+      title={
+        numeric ? "Seconds, or 500ms, 1:23.5; blank removes it. +=N or -=N changes each cue from its own." : undefined
+      }
       onChange={(e) => setValue(e.target.value)}
       onBlur={() => finish()}
       // The row's own mouse handling (stand by, drag) isn't for the box.

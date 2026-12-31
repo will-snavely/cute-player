@@ -30,6 +30,12 @@ pub enum Edit {
         path: Vec<String>,
         value: Option<Value>,
     },
+    /// Set the same field of several cues, each to its own value (one undo):
+    /// a change made relative to each cue's value.
+    FieldEach {
+        path: Vec<String>,
+        values: Vec<(String, Option<Value>)>,
+    },
     /// Set one of a cue's sends (written as just a level when it has no
     /// matrix). None removes it; with its last send gone, `outputs` goes
     /// too, and the cue plays to the show's first output again.
@@ -414,6 +420,15 @@ pub fn apply(doc: &mut Value, show: &Show, edit: &Edit) -> Result<()> {
             }
             // A field moves no cue, so each is found where the show has it.
             for cue in cues {
+                set_field(doc, show, cue, path, value.as_ref())?;
+            }
+            Ok(())
+        }
+        Edit::FieldEach { path, values } => {
+            if values.is_empty() {
+                return Err(EditError("which cues?".into()));
+            }
+            for (cue, value) in values {
                 set_field(doc, show, cue, path, value.as_ref())?;
             }
             Ok(())
@@ -2043,6 +2058,36 @@ cue_lists: [{id: main, cues: [
             })
             .unwrap_err();
         assert_eq!(err.0, "which cues?");
+    }
+
+    #[test]
+    fn a_field_is_set_on_several_cues_each_to_its_own_value() {
+        let mut d = doc();
+        let wait = |show: &Show, cue: &str| show.find(cue).unwrap().pre_wait;
+        let each = |values: Vec<(&str, Option<Value>)>| Edit::FieldEach {
+            path: vec!["pre_wait".into()],
+            values: values
+                .into_iter()
+                .map(|(c, v)| (c.to_string(), v))
+                .collect(),
+        };
+        d.apply(&each(vec![
+            ("a", Some(number_value(1.5))),
+            ("f", Some(number_value(3.0))),
+        ]))
+        .unwrap();
+        assert_eq!((wait(d.show(), "a"), wait(d.show(), "f")), (1.5, 3.0));
+        d.undo().unwrap();
+        assert_eq!((wait(d.show(), "a"), wait(d.show(), "f")), (0.0, 0.0));
+        // One cue refused: nothing changes.
+        let err = d
+            .apply(&each(vec![
+                ("a", Some(number_value(1.0))),
+                ("f", Some("soon".into())),
+            ]))
+            .unwrap_err();
+        assert!(!d.changed(), "nothing changed: {err}");
+        assert_eq!(d.apply(&each(vec![])).unwrap_err().0, "which cues?");
     }
 
     #[test]

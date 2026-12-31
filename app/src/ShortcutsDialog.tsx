@@ -35,6 +35,7 @@ const GROUPS: { title: string; note?: string; keys: [string, string][] }[] = [
       ["Delete", "Delete the selected cues"],
       ["Double-click a list's tab", "Rename the list"],
       ["Double-click a cell", "Type a cue's number, name, waits or length there"],
+      ["+=3  -=3", "In a number field or cell: change each cue from its own value"],
       ["Tab  Shift+Tab", "In a cell: keep what's typed and go to the next (or last) cell"],
       ["Enter", "In a field: keep what's typed (leaving the field does too)"],
     ],

@@ -766,6 +766,12 @@ tr.drop-after td {
 tr.drop-into td {
   background: color-mix(in srgb, var(--amber) 18%, transparent);
 }
+/* Several cues shown that differ in a field: it reads "Mixed" until typed in. */
+input.mixed::placeholder,
+textarea.mixed::placeholder {
+  font-style: italic;
+  color: #8a8f9c;
+}
 /* Media files dragged over: the inspector they'd change, an empty list they'd fill. */
 .bottom.file-target,
 .cuelist.file-target {

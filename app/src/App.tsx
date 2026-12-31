@@ -24,7 +24,8 @@ import {
   type Spot,
   type Status,
 } from "./api";
-import { CellEditor, ContinueSelect, cellField, editableColumn, sharedColumn } from "./CueCells";
+import { CellEditor, Change, ContinueSelect, NotAChange, cellField, editableColumn, sharedColumn } from "./CueCells";
+import { KEEP } from "./Several";
 import { ColumnHandle, ColumnsMenu, MARK_WIDTH, useColumns, type ColumnId } from "./Columns";
 import { DisplayPatchDialog } from "./DisplayPatchDialog";
 import { Inspector } from "./Inspector";
@@ -840,6 +841,22 @@ export default function App() {
     };
     // Again after each edit (which gives new lists).
   }, [inspected, lists]);
+  // Several selected: each one's fields, for the inspector to show what they share.
+  const [severalDetails, setSeveralDetails] = useState<CueDetail[] | null>(null);
+  const selectionKey = several ? selection.join("\n") : "";
+  useEffect(() => {
+    if (!selectionKey || !lists) {
+      setSeveralDetails(null);
+      return;
+    }
+    let current = true;
+    Promise.all(selectionKey.split("\n").map((id) => player.cueDetail(id)))
+      .then((all) => current && setSeveralDetails(all))
+      .catch(() => current && setSeveralDetails(null));
+    return () => {
+      current = false;
+    };
+  }, [selectionKey, lists]);
 
   const editCue = useCallback(
     (edit: EditRequest): Promise<boolean> =>
@@ -873,6 +890,20 @@ export default function App() {
     let targets = sharedColumn(col) && sel.length > 1 && sel.includes(c.id) ? sel : [c.id];
     if (col === "length") targets = targets.filter((id) => ["wait", "fade"].includes(cues.get(id)?.kind ?? ""));
     if (targets.length === 0) return;
+    // A change (+= or -=): each cue from its own value.
+    if (value instanceof Change) {
+      const values = targets.flatMap((id) => {
+        const v = value.of(cues.get(id));
+        return v === KEEP ? [] : [{ cue: id, value: v }];
+      });
+      if (values.length === 0) return;
+      void editCue(
+        values.length > 1
+          ? { kind: "field_each", path, values }
+          : { kind: "field", cue: values[0].cue, path, value: values[0].value },
+      );
+      return;
+    }
     void editCue(
       targets.length > 1
         ? { kind: "field_all", cues: targets, path, value }
@@ -1840,7 +1871,12 @@ export default function App() {
                                   text={field.text}
                                   label={col.id === "number" ? "Number" : col.label}
                                   numeric={!["number", "name"].includes(col.id)}
-                                  onCommit={(t) => editCell(c, col.id, field.path, field.value(t))}
+                                  onCommit={(t) => {
+                                    const value = field.value(t);
+                                    if (value instanceof NotAChange) {
+                                      notify(`Not changed: “${value.text}” isn't a change: += or -= then seconds.`);
+                                    } else editCell(c, col.id, field.path, value);
+                                  }}
                                   onClose={() => setEditingCell((now) => (now === here ? null : now))}
                                   onTab={(back) => tabCell(here, back)}
                                 />
@@ -1954,18 +1990,25 @@ export default function App() {
               </div>
               {layout.bottomOpen &&
                 (several ? (
-                  <section className="inspector selection" aria-label="Selection">
-                    <header className="inspector-head">
-                      <strong>{selection.length} cues selected</strong>
-                    </header>
-                    <p className="muted">
-                      Delete, Move up and down (Alt+↑ ↓), Duplicate (Ctrl+D) and Group (Ctrl+G) act on them all;
-                      drag one of them to move them together. Click a cue to select just it.
-                    </p>
-                  </section>
+                  severalDetails && severalDetails.length === selection.length ? (
+                    <Inspector
+                      details={severalDetails}
+                      locked={!unlocked}
+                      onEdit={editCue}
+                      onProblem={notify}
+                      targetLabel={(id) => label(cues.get(id), id)}
+                      targets={targets}
+                    />
+                  ) : (
+                    <section className="inspector selection" aria-label="Selection">
+                      <header className="inspector-head">
+                        <strong>{selection.length} cues selected</strong>
+                      </header>
+                    </section>
+                  )
                 ) : detail ? (
                   <Inspector
-                    detail={detail}
+                    details={[detail]}
                     locked={!unlocked}
                     onEdit={editCue}
                     onChangeFile={canRestructure ? () => void changeFile() : undefined}

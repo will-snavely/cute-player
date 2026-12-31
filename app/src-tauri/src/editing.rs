@@ -6,6 +6,13 @@ use cute_engine::edit::{self, Document, Edit, Part, SendEdit};
 use cute_engine::show::{self, ContinueMode, CueKind};
 use serde::{Deserialize, Serialize, Serializer};
 
+/// One cue's value in a `FieldEach` edit (none removes the field).
+#[derive(Deserialize)]
+pub struct CueValue {
+    cue: String,
+    value: Option<serde_json::Value>,
+}
+
 /// An edit as the window sends it.
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -21,6 +28,11 @@ pub enum EditRequest {
         cues: Vec<String>,
         path: Vec<String>,
         value: Option<serde_json::Value>,
+    },
+    /// Set the same field of several cues, each to its own value (one undo).
+    FieldEach {
+        path: Vec<String>,
+        values: Vec<CueValue>,
     },
     /// Set (or, with none, remove) one of a cue's sends.
     Send {
@@ -96,6 +108,13 @@ impl From<EditRequest> for Edit {
                 cues,
                 path,
                 value: value.as_ref().map(edit::from_json),
+            },
+            EditRequest::FieldEach { path, values } => Edit::FieldEach {
+                path,
+                values: values
+                    .into_iter()
+                    .map(|v| (v.cue, v.value.as_ref().map(edit::from_json)))
+                    .collect(),
             },
             EditRequest::Send { cue, output, send } => Edit::Send {
                 cue,

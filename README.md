@@ -304,7 +304,14 @@ Open a show (or drop it on the window), and run it:
   opens it.
   **Several cues** can be selected with the lock off: Ctrl-click adds a
   cue or takes it out, Shift-click (or Shift+↑ ↓) selects a range, Ctrl+A
-  the whole list; the inspector then shows how many. Delete, Move up and
+  the whole list. The inspector then shows the tabs they all have and
+  the fields they share: a field they differ in reads *Mixed*, and a
+  change goes to all of them, as one undo (number, name, file and sends
+  stay each cue's own). In any number field, here or with one cue, and in
+  the cue list's cells, `+=3` or `-=1.5` changes each cue from its own
+  value (a level trim, a longer wait) instead of setting them all, kept
+  within what the field allows; a cue with no value there (a fade that
+  doesn't fade the level) is left alone. Delete, Move up and
   down, Duplicate and Group act on them all, as one undo: moved cues land
   together in the order they were in, copies go together after the last
   one (pointing at each other's copies), and Group puts them in one new
