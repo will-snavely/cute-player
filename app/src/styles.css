@@ -766,6 +766,13 @@ tr.drop-after td {
 tr.drop-into td {
   background: color-mix(in srgb, var(--amber) 18%, transparent);
 }
+/* Media files dragged over: the inspector they'd change, an empty list they'd fill. */
+.bottom.file-target,
+.cuelist.file-target {
+  outline: 2px dashed var(--amber);
+  outline-offset: -4px;
+  background: color-mix(in srgb, var(--amber) 6%, transparent);
+}
 .inspector-grid {
   display: flex;
   flex-wrap: wrap;

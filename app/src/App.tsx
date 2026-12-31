@@ -1,4 +1,4 @@
-import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { getCurrentWebview, type DragDropEvent } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { message, open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -153,6 +153,13 @@ export function clock(seconds: number): string {
   const h = Math.floor(t / 3600);
   const ss = String(s).padStart(2, "0");
   return h > 0 ? `${sign}${h}:${String(m).padStart(2, "0")}:${ss}.${tenths}` : `${sign}${m}:${ss}.${tenths}`;
+}
+
+/** A cue in a sentence, as the engine's messages name one: cue 3 "Door". */
+function cueWords(cue: CueRow | undefined, id: string): string {
+  if (!cue) return id;
+  const number = cue.number ? `cue ${cue.number}` : `${cue.kind} cue`;
+  return cue.name ? `${number} "${cue.name}"` : number;
 }
 
 function label(cue: CueRow | undefined, id: string): string {
@@ -681,14 +688,6 @@ export default function App() {
     });
   }, [load]);
 
-  // Drop a show file on the window to open it.
-  useEffect(() => {
-    const off = getCurrentWebview().onDragDropEvent((e) => {
-      if (e.payload.type === "drop" && e.payload.paths.length > 0) void load(e.payload.paths[0]);
-    });
-    return () => void off.then((f) => f());
-  }, [load]);
-
   const list = show?.lists.find((l) => l.id === listId) ?? show?.lists[0] ?? null;
   const warnings = show ? [...show.warnings, ...show.display_warnings] : [];
   const showPath = show?.path;
@@ -984,45 +983,18 @@ export default function App() {
   const listCues = list?.cues;
   useEffect(() => {
     if (!canRestructure || !listCues) return;
-    const spotAt = (
-      moving: string[],
-      x: number,
-      y: number,
-    ): { spot: Spot | null; over: string | null; at: string } => {
-      const row = (document.elementFromPoint(x, y) as HTMLElement | null)?.closest("tr[data-cue]") as
-        | HTMLElement
-        | null;
-      const none = { spot: null, over: null, at: "" };
-      if (!row) {
-        const body = document.querySelector(".cuelist tbody");
-        const last = listCues.filter((c) => c.depth === 0).at(-1);
-        if (body && last && y > body.getBoundingClientRect().bottom && !moving.includes(last.id)) {
-          return { spot: { after: last.id }, over: listCues.at(-1)?.id ?? null, at: "after" };
-        }
-        return none;
-      }
-      const id = row.dataset.cue!;
-      const r = row.getBoundingClientRect();
-      const part = (y - r.top) / r.height;
-      const isGroup = row.dataset.group === "true";
-      if (moving.includes(id)) return none;
-      if (isGroup && part > 0.35) return { spot: { into: id }, over: id, at: "into" };
-      return part < 0.5
-        ? { spot: { before: id }, over: id, at: "before" }
-        : { spot: { after: id }, over: id, at: "after" };
-    };
     const onMove = (e: MouseEvent) => {
       const start = dragStart.current;
       if (!start) return;
       if (!dragged.current && Math.hypot(e.clientX - start.x, e.clientY - start.y) < 6) return;
       dragged.current = true;
-      setDrag({ cues: start.cues, ...spotAt(start.cues, e.clientX, e.clientY) });
+      setDrag({ cues: start.cues, ...spotAt(listCues, start.cues, e.clientX, e.clientY) });
     };
     const onUp = (e: MouseEvent) => {
       const start = dragStart.current;
       dragStart.current = null;
       if (!start || !dragged.current) return;
-      const { spot } = spotAt(start.cues, e.clientX, e.clientY);
+      const { spot } = spotAt(listCues, start.cues, e.clientX, e.clientY);
       setDrag(null);
       if (spot) moveCues(start.cues, spot);
       // The click that ends a drag doesn't select a cue.
@@ -1037,6 +1009,78 @@ export default function App() {
       setDrag(null);
     };
   }, [canRestructure, listCues, moveCues]);
+
+  // Files dropped on the window: a show file opens; media files (unlocked,
+  // nothing running) dropped on the cue list are added as cues where they
+  // land, one on the inspector gives its cue that file. While they're
+  // dragged over, where they'd go is shown.
+  const [fileDrag, setFileDrag] = useState<{ zone: "list" | "inspector"; over: string | null; at: string } | null>(
+    null,
+  );
+  const dragPaths = useRef<string[]>([]);
+  const onFileDrop = useRef<(e: DragDropEvent) => void>(() => {});
+  onFileDrop.current = (e) => {
+    if (e.type === "leave") {
+      setFileDrag(null);
+      return;
+    }
+    if (e.type === "enter") dragPaths.current = e.paths;
+    const paths = e.type === "over" ? dragPaths.current : e.paths;
+    const ratio = window.devicePixelRatio || 1;
+    const x = e.position.x / ratio;
+    const y = e.position.y / ratio;
+    const media = paths.flatMap((path) => {
+      const kind = mediaKind(path);
+      return kind ? [{ kind, path }] : [];
+    });
+    const onInspector = !!document.elementFromPoint(x, y)?.closest(".bottom");
+    const listHere = list;
+    if (e.type !== "drop") {
+      if (!media.length || !canRestructure || !listHere) setFileDrag(null);
+      else if (onInspector) setFileDrag(detail?.media ? { zone: "inspector", over: null, at: "" } : null);
+      else {
+        const { spot, over, at } = spotAt(listHere.cues, [], x, y);
+        // Anywhere else but the inspector: the list's end.
+        const last = listHere.cues.at(-1)?.id ?? null;
+        setFileDrag(spot ? { zone: "list", over, at } : { zone: "list", over: last, at: last ? "after" : "" });
+      }
+      return;
+    }
+    setFileDrag(null);
+    if (!media.length) {
+      const showFile = paths.find((p) => SHOW_EXTENSIONS.includes(extensionOf(p)));
+      if (showFile) void load(showFile);
+      else if (paths.length) notify(`Not opened: ${fileName(paths[0])} isn't a show, sound, video or picture file.`);
+      return;
+    }
+    if (!show || !listHere) return notify("Open a show first, then drop media files on its cue list.");
+    if (!unlocked) return notify("Unlock editing to add cues or change a cue's file by dropping files.");
+    if (anythingRunning) return notify("Stop the show to add cues or change a cue's file.");
+    if (opening !== null) return;
+    if (onInspector) {
+      if (!detail) return notify("No cue selected: drop the file on the cue list to add a cue.");
+      const name = cueWords(cues.get(detail.id), detail.id);
+      if (!detail.media) return notify(`Not changed: ${name} has no file.`);
+      if (paths.length > 1) return notify("Drop one file on the inspector to change the cue's file.");
+      const [file] = media;
+      if (file.kind !== detail.kind) {
+        return notify(
+          `Not changed: ${fileName(file.path)} is ${KIND_WORDS[file.kind]} file, and ${name} is ${KIND_WORDS[detail.kind] ?? detail.kind} cue.`,
+        );
+      }
+      restructure("changed", () => player.changeFile(detail.id, file.path));
+      return;
+    }
+    const spot = spotAt(listHere.cues, [], x, y).spot;
+    restructure("added", () => player.addFiles(listHere.id, spot, media));
+    const skipped = paths.filter((p) => !mediaKind(p));
+    if (skipped.length === 1) notify(`Skipped ${fileName(skipped[0])}: it isn't a sound, video or picture file.`);
+    else if (skipped.length > 1) notify(`Skipped ${skipped.length} files that aren't sound, video or picture files.`);
+  };
+  useEffect(() => {
+    const off = getCurrentWebview().onDragDropEvent((e) => onFileDrop.current(e.payload));
+    return () => void off.then((f) => f());
+  }, []);
 
   const addCue = useCallback(
     async (kind: string) => {
@@ -1684,7 +1728,7 @@ export default function App() {
 
           <div className="panes">
             <div className="listcol">
-            <section className="cuelist">
+            <section className={fileDrag?.zone === "list" && !fileDrag.over ? "cuelist file-target" : "cuelist"}>
               <table className="cues" style={{ minWidth: columns.minWidth }}>
                 <colgroup>
                   <col style={{ width: MARK_WIDTH }} />
@@ -1730,6 +1774,7 @@ export default function App() {
                       canRestructure ? "movable" : "",
                       drag?.cues.includes(c.id) ? "dragging" : "",
                       drag?.over === c.id ? `drop-${drag.at}` : "",
+                      fileDrag?.zone === "list" && fileDrag.over === c.id ? `drop-${fileDrag.at}` : "",
                     ].join(" ");
                     const fraction = run && run.duration ? Math.min(1, Math.max(0, run.elapsed / run.duration)) : 0;
                     return (
@@ -1879,7 +1924,11 @@ export default function App() {
             )}
             {/* A height of its own, whatever it holds: the cue list never jumps. Folded, its bar stays. */}
             <div
-              className={layout.bottomOpen ? "bottom" : "bottom folded"}
+              className={[
+                "bottom",
+                layout.bottomOpen ? "" : "folded",
+                fileDrag?.zone === "inspector" ? "file-target" : "",
+              ].join(" ")}
               ref={bottomRef}
               style={layout.bottomOpen ? { height: layout.bottomHeight } : undefined}
             >
@@ -2037,6 +2086,58 @@ const ADD_KINDS: [string, string][] = [
   ["memo", "Add memo cue"],
   ["group", "Add group"],
 ];
+
+/**
+ * Where cues dragged (or files dropped) at a point in the window go: the
+ * row under it says (its top half: before it; bottom half: after it; a
+ * group's lower part: into it); below the last row, the list's end. None
+ * elsewhere, or on a cue being moved.
+ */
+function spotAt(
+  listCues: CueRow[],
+  moving: string[],
+  x: number,
+  y: number,
+): { spot: Spot | null; over: string | null; at: string } {
+  const row = (document.elementFromPoint(x, y) as HTMLElement | null)?.closest("tr[data-cue]") as HTMLElement | null;
+  const none = { spot: null, over: null, at: "" };
+  if (!row) {
+    const body = document.querySelector(".cuelist tbody");
+    const last = listCues.filter((c) => c.depth === 0).at(-1);
+    if (body && last && y > body.getBoundingClientRect().bottom && !moving.includes(last.id)) {
+      return { spot: { after: last.id }, over: listCues.at(-1)?.id ?? null, at: "after" };
+    }
+    return none;
+  }
+  const id = row.dataset.cue!;
+  const r = row.getBoundingClientRect();
+  const part = (y - r.top) / r.height;
+  const isGroup = row.dataset.group === "true";
+  if (moving.includes(id)) return none;
+  if (isGroup && part > 0.35) return { spot: { into: id }, over: id, at: "into" };
+  return part < 0.5 ? { spot: { before: id }, over: id, at: "before" } : { spot: { after: id }, over: id, at: "after" };
+}
+
+const SHOW_EXTENSIONS = ["yaml", "yml", "json"];
+
+function extensionOf(path: string): string {
+  const name = fileName(path);
+  const dot = name.lastIndexOf(".");
+  return dot > 0 ? name.slice(dot + 1).toLowerCase() : "";
+}
+
+function fileName(path: string): string {
+  return path.split(/[\\/]/).pop() ?? path;
+}
+
+/** A dropped file's cue kind by its extension (audio, video, image), if it's media. */
+function mediaKind(path: string): string | null {
+  const ext = extensionOf(path);
+  for (const [kind, filter] of Object.entries(MEDIA_FILTERS)) if (filter.extensions.includes(ext)) return kind;
+  return null;
+}
+
+const KIND_WORDS: Record<string, string> = { audio: "a sound", video: "a video", image: "a picture" };
 
 const MEDIA_FILTERS: Record<string, { name: string; extensions: string[] }> = {
   audio: { name: "Sound files", extensions: ["wav", "mp3", "flac", "ogg", "aif", "aiff", "m4a", "aac"] },

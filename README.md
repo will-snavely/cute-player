@@ -294,6 +294,14 @@ Open a show (or drop it on the window), and run it:
   the selected cue in a new group, **Ctrl+Shift+G** replaces a group with
   its cues. **Change…** by the file in the Basics tab gives a media cue
   another file (its `source` and `sha256`, about the old file, go).
+  **Drop media files** from your file manager, with the lock off and
+  nothing running: on the cue list, each becomes an audio, video or image
+  cue (by its extension) where it's dropped (a line shows where as you
+  drag; elsewhere, the list's end), named after its file and numbered to
+  fit, one undo for all; on the inspector, one file becomes the shown
+  cue's file (a sound for an audio cue, and so on). A media cue added from
+  the Cue menu is named after its file too. A show file dropped anywhere
+  opens it.
   **Several cues** can be selected with the lock off: Ctrl-click adds a
   cue or takes it out, Shift-click (or Shift+↑ ↓) selects a range, Ctrl+A
   the whole list; the inspector then shows how many. Delete, Move up and

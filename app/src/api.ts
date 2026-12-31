@@ -469,6 +469,10 @@ export const player = {
    * Not while cues run. The view's `added` is the new cue. */
   addCue: (list: string, after: string | null, kind: string, file: string | null) =>
     invoke<EditView>("add_cue", { list, after, kind, file }),
+  /** Add a media cue for each file, in order, at a spot in `list` (at its end if null),
+   * numbered to fit; one undo. Not while cues run. The view's `added_all` are the new cues. */
+  addFiles: (list: string, to: Spot | null, files: { kind: string; path: string }[]) =>
+    invoke<EditView>("add_files", { list, to, files }),
   // The cue commands below take the cues selected, one or several (each a group with its
   // cues; one undo for all). Not while cues run.
   /** Delete cues; refused while cues not among them point at them. */
