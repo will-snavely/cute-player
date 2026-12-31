@@ -100,6 +100,14 @@ pub enum Change {
         kind: String,
         file: Option<String>,
     },
+    /// Add media cues for files (each its kind, audio, video or image, and a
+    /// path as dropped) one after another at a spot, or at the end of the
+    /// list; numbered to fit there. One undo. Not while cues run.
+    AddFiles {
+        list: String,
+        to: Option<Spot>,
+        files: Vec<(String, String)>,
+    },
     // These act on the cues selected: one or several, each a group with its
     // cues. Not while cues run.
     /// Delete the cues.
@@ -685,6 +693,16 @@ fn edited(
             added = Some(id);
             Some(edit)
         }
+        Change::AddFiles {
+            ref list,
+            ref to,
+            ref files,
+        } => {
+            let (edit, made) = add_files_edit(current, list, to.clone(), files)?;
+            added = made.first().cloned();
+            added_all = made;
+            Some(edit)
+        }
         Change::Delete(ref cues) => Some(Edit::DeleteAll { cues: cues.clone() }),
         Change::Move { ref cues, ref to } => Some(Edit::MoveAll {
             cues: cues.clone(),
@@ -1032,17 +1050,18 @@ fn add_edit(
         }
         _ => None,
     };
-    let file = match kind {
-        "audio" | "video" | "image" => Some(show_file_path(
-            &file.ok_or("choose the cue's file")?,
-            &live.source,
-            show,
-        )),
+    let picked = match kind {
+        "audio" | "video" | "image" => Some(file.ok_or("choose the cue's file")?),
         _ => None,
     };
+    let file = picked
+        .as_deref()
+        .map(|f| show_file_path(f, &live.source, show));
     let id = edit::new_id();
     let number = edit::next_number(show, list, after.as_deref());
     let cue = edit::new_cue(kind, &id, &number, file.as_deref(), target.as_deref());
+    // A media cue is named after its file.
+    let cue = named(cue, &picked.as_deref().map(file_stem).unwrap_or_default());
     Ok((
         Edit::Insert {
             list: list.to_string(),
@@ -1051,6 +1070,75 @@ fn add_edit(
         },
         id,
     ))
+}
+
+/// The edit that adds a media cue for each file at a spot, and their ids.
+fn add_files_edit(
+    live: &Live,
+    list: &str,
+    to: Option<Spot>,
+    files: &[(String, String)],
+) -> Result<(Edit, Vec<String>), String> {
+    if files.is_empty() {
+        return Err("which files?".to_string());
+    }
+    let show = live.editing.doc.show();
+    let numbers = edit::numbers_at(show, list, to.as_ref(), files.len());
+    let mut cues = Vec::new();
+    let mut made = Vec::new();
+    for ((kind, file), number) in files.iter().zip(numbers) {
+        if !matches!(kind.as_str(), "audio" | "video" | "image") {
+            return Err(format!("{kind} cues don't have a file"));
+        }
+        let id = edit::new_id();
+        let name = file_stem(file);
+        let file = show_file_path(file, &live.source, show);
+        cues.push(named(
+            edit::new_cue(kind, &id, &number, Some(&file), None),
+            &name,
+        ));
+        made.push(id);
+    }
+    Ok((
+        Edit::InsertAt {
+            list: list.to_string(),
+            to,
+            cues,
+        },
+        made,
+    ))
+}
+
+/// A file's name without its folder or extension: a new media cue's name.
+fn file_stem(path: &str) -> String {
+    // Either separator, whichever system the path is from.
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    match name.rfind('.') {
+        Some(dot) if dot > 0 => name[..dot].to_string(),
+        _ => name.to_string(),
+    }
+}
+
+/// A new cue with a name, written after its number (before its file), as
+/// cute writes one. A blank name: as it was.
+fn named(cue: serde_yaml_ng::Value, name: &str) -> serde_yaml_ng::Value {
+    let serde_yaml_ng::Value::Mapping(m) = cue else {
+        return cue;
+    };
+    if name.trim().is_empty() {
+        return serde_yaml_ng::Value::Mapping(m);
+    }
+    let mut out = serde_yaml_ng::Mapping::new();
+    for (k, v) in m {
+        if k.as_str() == Some("file") {
+            out.insert("name".into(), name.into());
+        }
+        out.insert(k, v);
+    }
+    if !out.contains_key("name") {
+        out.insert("name".into(), name.into());
+    }
+    serde_yaml_ng::Value::Mapping(out)
 }
 
 /// A picked file as the show writes it: relative to the show's folder (with
@@ -1419,5 +1507,30 @@ fn status(live: &Live) -> StatusView {
                 jumps: f.sync.jumps(),
             })
             .collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_media_cue_is_named_after_its_file_before_its_file_field() {
+        assert_eq!(file_stem(r"C:\shows\media\Door Slam.wav"), "Door Slam");
+        assert_eq!(file_stem("media/rain.final.mp3"), "rain.final");
+        let cue = named(
+            edit::new_cue("audio", "x", "4", Some("media/door.wav"), None),
+            "door",
+        );
+        let keys: Vec<_> = cue
+            .as_mapping()
+            .unwrap()
+            .keys()
+            .map(|k| k.as_str().unwrap())
+            .collect();
+        assert_eq!(keys, ["type", "id", "number", "name", "file"]);
+        assert_eq!(cue["name"].as_str(), Some("door"));
+        let memo = named(edit::new_cue("memo", "m", "", None, None), "");
+        assert!(memo.get("name").is_none());
     }
 }

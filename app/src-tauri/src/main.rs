@@ -168,6 +168,43 @@ enum SpotRequest {
     Into(String),
 }
 
+impl From<SpotRequest> for control::Spot {
+    fn from(to: SpotRequest) -> Self {
+        match to {
+            SpotRequest::Before(id) => control::Spot::Before(id),
+            SpotRequest::After(id) => control::Spot::After(id),
+            SpotRequest::Into(id) => control::Spot::Into(id),
+        }
+    }
+}
+
+/// A file dropped on the window, for a cue: its kind (`audio`, `video`,
+/// `image`) and path.
+#[derive(Deserialize)]
+struct DroppedFile {
+    kind: String,
+    path: String,
+}
+
+/// Add a media cue for each file, one after another, at a spot in `list`
+/// (at its end if none): the view's `added_all`. Not while cues run.
+#[tauri::command(async)]
+fn add_files(
+    control: State<'_, Control>,
+    list: String,
+    to: Option<SpotRequest>,
+    files: Vec<DroppedFile>,
+) -> Result<EditView, String> {
+    ask_edit(
+        &control,
+        control::Change::AddFiles {
+            list,
+            to: to.map(Into::into),
+            files: files.into_iter().map(|f| (f.kind, f.path)).collect(),
+        },
+    )
+}
+
 /// Move cues to one place, together, in the order they're in.
 #[tauri::command(async)]
 fn move_cues(
@@ -175,12 +212,13 @@ fn move_cues(
     cues: Vec<String>,
     to: SpotRequest,
 ) -> Result<EditView, String> {
-    let to = match to {
-        SpotRequest::Before(id) => control::Spot::Before(id),
-        SpotRequest::After(id) => control::Spot::After(id),
-        SpotRequest::Into(id) => control::Spot::Into(id),
-    };
-    ask_edit(&control, control::Change::Move { cues, to })
+    ask_edit(
+        &control,
+        control::Change::Move {
+            cues,
+            to: to.into(),
+        },
+    )
 }
 
 /// Move Up (`up`) or Down: the cues together, past the next cue at the
@@ -494,6 +532,7 @@ fn main() {
             edit_cue,
             keep_levels,
             add_cue,
+            add_files,
             delete_cues,
             move_cues,
             nudge_cues,

@@ -21,8 +21,12 @@ a release turns that section into its version's notes (see RELEASING.md).
   or post-wait, or a wait's or fade's length to type it; the Continue cell
   is a menu. On one of several selected cues, a wait, length or continue
   mode changes them all, as one undo.
+- Drop sound, video and picture files on the cue list (unlocked) to add a
+  cue for each where they land, or one on the inspector to change the
+  cue's file.
 
 ### Changed
+- A media cue you add is named after its file.
 - The inspector keeps one height, whatever cue it shows (or none), so the
   cue list no longer jumps; its header and tabs stay put while the fields
   scroll.

@@ -79,6 +79,13 @@ pub enum Edit {
         after: Option<String>,
         cues: Vec<Value>,
     },
+    /// Add cues one after another at a spot: just before or after a cue (at
+    /// its level), or last in a group; at the end of `list` if None.
+    InsertAt {
+        list: String,
+        to: Option<Spot>,
+        cues: Vec<Value>,
+    },
     /// Delete several cues (one undo), each a group with its cues. Pointers
     /// from among them don't count; any other refuses it, naming them.
     DeleteAll { cues: Vec<String> },
@@ -138,6 +145,7 @@ impl Edit {
                 | Edit::Group { .. }
                 | Edit::Ungroup { .. }
                 | Edit::InsertAll { .. }
+                | Edit::InsertAt { .. }
                 | Edit::DeleteAll { .. }
                 | Edit::MoveAll { .. }
                 | Edit::GroupAll { .. }
@@ -467,6 +475,7 @@ pub fn apply(doc: &mut Value, show: &Show, edit: &Edit) -> Result<()> {
         Edit::InsertAll { list, after, cues } => {
             insert_all(doc, show, list, after.as_deref(), cues)
         }
+        Edit::InsertAt { list, to, cues } => insert_at(doc, show, list, to.as_ref(), cues),
         Edit::Delete { cue } => delete_all(doc, show, std::slice::from_ref(cue)),
         Edit::DeleteAll { cues } => delete_all(doc, show, cues),
         Edit::Move { cue, to } => move_all(doc, show, std::slice::from_ref(cue), to),
@@ -615,6 +624,43 @@ fn insert_all(
     };
     let at = index.min(siblings.len());
     siblings.splice(at..at, cues.iter().cloned());
+    Ok(())
+}
+
+/// Insert cues at a spot (see [`Edit::InsertAt`]).
+fn insert_at(
+    doc: &mut Value,
+    show: &Show,
+    list: &str,
+    to: Option<&Spot>,
+    cues: &[Value],
+) -> Result<()> {
+    let (anchor, into) = match to {
+        None => return insert_all(doc, show, list, None, cues),
+        Some(Spot::After(a)) => return insert_all(doc, show, list, Some(a), cues),
+        Some(Spot::Before(a)) => (a, false),
+        Some(Spot::Into(g)) => (g, true),
+    };
+    if cues.iter().any(|c| !c.is_mapping()) {
+        return Err(EditError("a cue is a mapping".into()));
+    }
+    let target = show
+        .find(anchor)
+        .ok_or_else(|| EditError(format!("no cue {anchor:?}")))?;
+    let at = place(show, anchor).ok_or_else(|| lost(anchor))?;
+    let (siblings, index) = if into {
+        if !matches!(target.kind, CueKind::Group { .. }) {
+            return Err(EditError(format!("{} isn't a group", target.label())));
+        }
+        let siblings = siblings_mut(doc, &at, anchor)?;
+        let end = siblings.len();
+        (siblings, end)
+    } else {
+        let (parent, last) = at.split_at(at.len() - 1);
+        (siblings_mut(doc, parent, anchor)?, last[0])
+    };
+    let i = index.min(siblings.len());
+    siblings.splice(i..i, cues.iter().cloned());
     Ok(())
 }
 
@@ -1146,6 +1192,18 @@ pub fn next_number(show: &Show, list: &str, after: Option<&str>) -> String {
 /// `count` numbers in a row for cues added after `after` (as
 /// [`next_number`]), each after the one before; "" where none fits.
 pub fn next_numbers(show: &Show, list: &str, after: Option<&str>, count: usize) -> Vec<String> {
+    numbers_at(
+        show,
+        list,
+        after.map(|a| Spot::After(a.to_string())).as_ref(),
+        count,
+    )
+}
+
+/// `count` numbers in a row for cues added at a spot in `list` (at its end
+/// if None), as [`next_number`] numbers them: after the numbered cue before
+/// the spot, before the one after it.
+pub fn numbers_at(show: &Show, list: &str, to: Option<&Spot>, count: usize) -> Vec<String> {
     let Some(l) = show.cue_lists.iter().find(|l| l.id == list) else {
         return vec![String::new(); count];
     };
@@ -1164,18 +1222,21 @@ pub fn next_numbers(show: &Show, list: &str, after: Option<&str>, count: usize) 
             .ok()
             .filter(|n| n.is_finite())
     };
-    // Past `after` and its group's cues.
-    let at = after
-        .and_then(|a| cues.iter().position(|c| c.id == a))
-        .map(|i| {
-            let mut inside = Vec::new();
-            flat(cues[i].children(), &mut inside);
-            i + inside.len()
-        });
-    let (before, rest) = match at {
-        Some(i) => cues.split_at(i + 1),
-        None => (&cues[..], &[][..]),
+    // How many of the list's cues (in order, groups' cues in them) come
+    // before the spot: after a cue or into a group, past its group's cues.
+    let past = |i: usize| {
+        let mut inside = Vec::new();
+        flat(cues[i].children(), &mut inside);
+        i + inside.len() + 1
     };
+    let find = |id: &str| cues.iter().position(|c| c.id == id);
+    let split = match to {
+        Some(Spot::After(a) | Spot::Into(a)) => find(a).map(past),
+        Some(Spot::Before(a)) => find(a),
+        None => None,
+    }
+    .unwrap_or(cues.len());
+    let (before, rest) = cues.split_at(split);
     let mut low = before.iter().rev().find_map(|c| numeric(c)).unwrap_or(0.0);
     let high = rest.iter().find_map(|c| numeric(c));
     let mut used: Vec<f64> = show.walk().into_iter().filter_map(numeric).collect();
@@ -1754,6 +1815,61 @@ cue_lists: [{id: main, cues: [
         let id = new_id();
         assert_eq!((id.len(), &id[14..15]), (36, "4"));
         assert_ne!(new_id(), new_id());
+        // At a spot: before a cue, into a group (after its cues).
+        let at = |to: Spot, count| numbers_at(&show, "main", Some(&to), count);
+        assert_eq!(at(Spot::Before("b".into()), 1), ["1.5"]);
+        assert_eq!(at(Spot::Before("a".into()), 2), ["0.5", "0.7"]);
+        assert_eq!(at(Spot::Before("e".into()), 1), ["5.05"]); // between the group's 5 and 5.1
+        assert_eq!(at(Spot::Into("g".into()), 2), ["6", "7"]);
+        assert_eq!(at(Spot::After("c".into()), 1), ["3.2"]);
+    }
+
+    #[test]
+    fn cues_are_inserted_before_one_or_into_a_group_as_one_undo() {
+        let mut d = Document::parse(
+            "cute: 1
+cue_lists: [{id: main, cues: [
+  {type: memo, id: a},
+  {type: group, id: g, cues: [{type: memo, id: e}]},
+  {type: memo, id: z}]}]",
+        )
+        .unwrap();
+        let two = |p: &str| {
+            vec![
+                new_cue("memo", &format!("{p}1"), "", None, None),
+                new_cue("memo", &format!("{p}2"), "", None, None),
+            ]
+        };
+        for (to, p) in [
+            (Some(Spot::Before("a".into())), "b"),
+            (Some(Spot::Before("e".into())), "i"),
+            (Some(Spot::Into("g".into())), "n"),
+            (Some(Spot::After("z".into())), "y"),
+            (None, "x"),
+        ] {
+            d.apply(&Edit::InsertAt {
+                list: "main".into(),
+                to,
+                cues: two(p),
+            })
+            .unwrap();
+        }
+        assert_eq!(
+            ids(d.show()),
+            [
+                "b1", "b2", "a", "g", "i1", "i2", "e", "n1", "n2", "z", "y1", "y2", "x1", "x2"
+            ]
+        );
+        d.undo();
+        assert!(d.show().find("x1").is_none() && d.show().find("x2").is_none());
+        let err = d
+            .apply(&Edit::InsertAt {
+                list: "main".into(),
+                to: Some(Spot::Into("a".into())),
+                cues: two("q"),
+            })
+            .unwrap_err();
+        assert!(err.0.contains("isn't a group"), "{err}");
     }
 
     #[test]
