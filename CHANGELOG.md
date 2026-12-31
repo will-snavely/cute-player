@@ -9,6 +9,16 @@ a release turns that section into its version's notes (see RELEASING.md).
 
 ## [Unreleased]
 
+### Added
+- With several cues selected, the inspector shows the fields they share
+  (differing ones read Mixed) and changes them all at once, as one undo.
+- Type `+=3` or `-=3` in a number field, or a cue list cell, to change
+  each cue from its own value: trim levels, lengthen waits.
+
+### Fixed
+- A value a field refuses no longer shows its message twice (on Enter,
+  and again on leaving the field).
+
 ## [0.4.0] - 2026-12-31
 
 ### Added

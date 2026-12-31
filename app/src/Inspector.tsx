@@ -1,6 +1,20 @@
-// The inspector: the selected cue's fields, edited behind the Edit lock.
-import { useEffect, useState } from "react";
+// The inspector: the selected cue's fields, edited behind the Edit lock;
+// with several selected, the fields they share (see Several.tsx).
+import { useEffect, useRef, useState } from "react";
 import type { Continue, CueDetail, EditRequest, Level, Matrix, OutputDetail, Send } from "./api";
+import {
+  CuesContext,
+  KEEP,
+  LIMITS,
+  all,
+  amount,
+  changed,
+  differ,
+  relative,
+  seconds,
+  useCues,
+  type Limits,
+} from "./Several";
 
 type Named = Send & { output: string };
 /** Whether an edit was kept. */
@@ -41,6 +55,7 @@ export function Field({
   placeholder,
   title,
   label,
+  mixed,
 }: {
   value: string;
   /** false (or a promise of it): not kept, so the box shows the value again. */
@@ -51,20 +66,32 @@ export function Field({
   placeholder?: string;
   title?: string;
   label: string;
+  /** The cues shown differ in it: blank, reading "Mixed", until something is typed. */
+  mixed?: boolean;
 }) {
-  const [text, setText] = useState(value);
-  useEffect(() => setText(value), [value]);
+  const shown = mixed ? "" : value;
+  const [text, setText] = useState(shown);
+  useEffect(() => setText(shown), [shown]);
+  // What was last tried: Enter then leaving the box tries it once, not twice.
+  const tried = useRef<string | null>(null);
+  const latest = useRef(shown);
+  latest.current = shown;
   const commit = () => {
-    if (text === value) return;
+    if (text === shown || text === tried.current) return;
+    tried.current = text;
+    const change = /^\s*[+-]=/.test(text);
     void Promise.resolve(onCommit(text)).then((kept) => {
-      if (kept === false) setText(value);
+      tried.current = null;
+      // Back to the value: refused, or a change such as -=3, which doesn't stay in the box
+      // (the new value comes with the edit).
+      if (kept === false || change) setText(latest.current);
     });
   };
   const common = {
     value: text,
     disabled,
-    className,
-    placeholder,
+    className: mixed ? `${className ?? ""} mixed`.trim() : className,
+    placeholder: mixed ? "Mixed" : placeholder,
     title,
     "aria-label": label,
     onBlur: commit,
@@ -96,6 +123,131 @@ export function Field({
   );
 }
 
+type Value = number | "-inf" | null;
+
+/**
+ * A number field: what the cues share, or Mixed. Typed "+=N" or "-=N"
+ * changes each cue from its own value (within `limits`; a cue with none,
+ * or silent, is left as it is); anything else goes to `set`, as the
+ * field reads a value.
+ */
+function NumberBox({
+  label,
+  path,
+  read,
+  text,
+  set,
+  write,
+  limits,
+  what,
+  amountOf = amount,
+  locked,
+  onProblem,
+  placeholder,
+  title,
+  ariaLabel,
+}: {
+  label: string;
+  path: string[];
+  read: (d: CueDetail) => Value;
+  text: (v: Value) => string;
+  set: (typed: string) => Kept;
+  /** The value written for a changed number (none for its default). */
+  write: (n: number) => unknown;
+  limits: Limits;
+  /** What follows += or -=, for the message when it doesn't read. */
+  what: string;
+  amountOf?: (t: string) => number | undefined;
+  locked: boolean;
+  onProblem: (text: string) => void;
+  placeholder?: string;
+  title?: string;
+  ariaLabel?: string;
+}) {
+  const cues = useCues();
+  return (
+    <label>
+      <span>{label}</span>
+      <Field
+        label={ariaLabel ?? label}
+        value={text(read(cues.details[0]))}
+        mixed={differ(cues.details, read)}
+        disabled={locked}
+        className="short"
+        placeholder={placeholder}
+        title={title ? `${title}. +=N or -=N changes each cue from its own value.` : undefined}
+        onCommit={(typed) => {
+          const by = relative(typed, amountOf);
+          if (by === null) return set(typed);
+          if (by === undefined) {
+            onProblem(`“${typed}” isn't a change: += or -= then ${what}`);
+            return false;
+          }
+          return cues.each(path, (d) => {
+            const v = read(d);
+            return v === null || v === "-inf" ? KEEP : write(changed(v, by, limits));
+          });
+        }}
+      />
+    </label>
+  );
+}
+
+/** A checkbox for what the cues share; part-checked while they differ (a click sets them all). */
+function CheckBox({
+  label,
+  read,
+  onChange,
+  locked,
+  disabled,
+  title,
+}: {
+  label: string;
+  read: (d: CueDetail) => boolean;
+  onChange: (checked: boolean) => void;
+  locked: boolean;
+  disabled?: boolean;
+  title?: string;
+}) {
+  const cues = useCues();
+  const mixed = differ(cues.details, read);
+  const box = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (box.current) box.current.indeterminate = mixed;
+  }, [mixed]);
+  return (
+    <label className="check" title={title}>
+      <input
+        ref={box}
+        type="checkbox"
+        aria-label={label}
+        checked={!mixed && read(cues.details[0])}
+        disabled={locked || disabled}
+        onChange={(e) => onChange(e.target.checked)}
+      />
+      <span>{label}</span>
+    </label>
+  );
+}
+
+/** For a select: the value the cues share, or "" while they differ (with a Mixed option to show it). */
+function useChoice<T>(read: (d: CueDetail) => T): { value: T | ""; mixed: boolean } {
+  return choiceOf(useCues().details, read);
+}
+
+function choiceOf<T>(details: CueDetail[], read: (d: CueDetail) => T): { value: T | ""; mixed: boolean } {
+  const mixed = differ(details, read);
+  return { value: mixed ? "" : read(details[0]), mixed };
+}
+
+function MixedOption({ mixed }: { mixed: boolean }) {
+  return mixed ? (
+    <option value="" disabled>
+      Mixed
+    </option>
+  ) : null;
+}
+
 type TabId = "basics" | "fade" | "time" | "levels" | "geometry" | "script";
 
 /** The inspector's tabs for a cue, in QLab's order: only those it has. */
@@ -110,8 +262,26 @@ export function tabsFor(d: CueDetail): [TabId, string][] {
   return tabs;
 }
 
+/** The tabs every one of several cues has (a script, read-only, only for one). */
+function sharedTabs(details: CueDetail[]): [TabId, string][] {
+  const each = details.map((d) => new Set(tabsFor(d).map(([id]) => id)));
+  return tabsFor(details[0])
+    .filter(([id]) => each.every((s) => s.has(id)) && (details.length === 1 || id !== "script"))
+    .map(([id, label]): [TabId, string] =>
+      // Loops are for sounds and videos: with an image among them, it's just Time.
+      id === "time" && !all(details, (d) => d.playback) ? [id, "Time"] : [id, label],
+    );
+}
+
+/** "2 audio, 1 video": the kinds of several cues. */
+function kindsText(details: CueDetail[]): string {
+  const counts = new Map<string, number>();
+  for (const d of details) counts.set(d.kind, (counts.get(d.kind) ?? 0) + 1);
+  return [...counts].map(([kind, n]) => `${n} ${kind}`).join(", ");
+}
+
 export function Inspector({
-  detail,
+  details,
   locked,
   onEdit,
   onChangeFile,
@@ -119,7 +289,8 @@ export function Inspector({
   targetLabel,
   targets,
 }: {
-  detail: CueDetail;
+  /** The cue shown, or several selected together (their shared fields). */
+  details: CueDetail[];
   /** The Edit lock is on: fields show, but can't be changed. */
   locked: boolean;
   onEdit: (edit: EditRequest) => Promise<boolean>;
@@ -130,18 +301,39 @@ export function Inspector({
   /** Cues a fade can act on: id and label, in show order. */
   targets: { id: string; label: string }[];
 }) {
-  const field = (path: string[], value: unknown) => onEdit({ kind: "field", cue: detail.id, path, value });
-  const title = [detail.number, detail.name].filter(Boolean).join("  ") || `${detail.kind} cue`;
-  const tabs = tabsFor(detail);
+  const detail = details[0];
+  const several = details.length > 1;
+  const ids = details.map((d) => d.id);
+  // A change goes to every cue shown, as one undo.
+  const field = (path: string[], value: unknown) =>
+    several
+      ? onEdit({ kind: "field_all", cues: ids, path, value })
+      : onEdit({ kind: "field", cue: detail.id, path, value });
+  const each = (path: string[], value: (d: CueDetail) => unknown): Promise<boolean> => {
+    const values = details.flatMap((d) => {
+      const v = value(d);
+      return v === KEEP ? [] : [{ cue: d.id, value: v }];
+    });
+    if (values.length === 0) return Promise.resolve(true);
+    if (values.length === 1) return onEdit({ kind: "field", cue: values[0].cue, path, value: values[0].value });
+    return onEdit({ kind: "field_each", path, values });
+  };
+  const title = several
+    ? `${details.length} cues selected`
+    : [detail.number, detail.name].filter(Boolean).join("  ") || `${detail.kind} cue`;
+  const tabs = sharedTabs(details);
   // The tab chosen stays chosen from cue to cue, where the cue has it (as QLab does).
   const [tab, setTab] = useState<TabId>("basics");
   const active = tabs.some(([id]) => id === tab) ? tab : "basics";
+  const timing = "Seconds, or 500ms, 1:23.5";
+  const continueChoice = choiceOf(details, (d) => d.continue);
   return (
+    <CuesContext.Provider value={{ details, each }}>
     <section className={locked ? "inspector locked" : "inspector"} aria-label="Inspector">
       <header className="inspector-head">
         <strong>{title}</strong>
-        <span className="muted">{detail.kind}</span>
-        {detail.target && <span className="muted">→ {targetLabel(detail.target)}</span>}
+        <span className="muted">{several ? kindsText(details) : detail.kind}</span>
+        {!several && detail.target && <span className="muted">→ {targetLabel(detail.target)}</span>}
       </header>
 
       <div className="inspector-tabs" role="tablist" aria-label="Inspector tabs">
@@ -163,79 +355,88 @@ export function Inspector({
         {active === "basics" && (
           <>
             <div className="inspector-grid">
-              <label>
-                <span>Number</span>
-                <Field
-                  label="Number"
-                  value={detail.number}
-                  disabled={locked}
-                  className="short"
-                  onCommit={(t) => field(["number"], t.trim() === "" ? null : t.trim())}
-                />
-              </label>
-              <label className="wide">
-                <span>Name</span>
-                <Field
-                  label="Name"
-                  value={detail.name}
-                  disabled={locked}
-                  onCommit={(t) => field(["name"], t.trim() === "" ? null : t)}
-                />
-              </label>
-              {detail.target !== null && (
-                <TargetField detail={detail} locked={locked} targets={targets} field={field} />
+              {/* A number or a name is the cue's own: one at a time. */}
+              {!several && (
+                <>
+                  <label>
+                    <span>Number</span>
+                    <Field
+                      label="Number"
+                      value={detail.number}
+                      disabled={locked}
+                      className="short"
+                      onCommit={(t) => field(["number"], t.trim() === "" ? null : t.trim())}
+                    />
+                  </label>
+                  <label className="wide">
+                    <span>Name</span>
+                    <Field
+                      label="Name"
+                      value={detail.name}
+                      disabled={locked}
+                      onCommit={(t) => field(["name"], t.trim() === "" ? null : t)}
+                    />
+                  </label>
+                </>
               )}
-              <label>
-                <span>Pre-wait</span>
-                <Field
-                  label="Pre-wait"
-                  value={secondsText(detail.pre_wait)}
-                  disabled={locked}
-                  className="short"
-                  placeholder="0"
-                  title="Seconds, or 500ms, 1:23.5"
-                  onCommit={(t) => field(["pre_wait"], durationValue(t))}
-                />
-              </label>
-              <label>
-                <span>Post-wait</span>
-                <Field
-                  label="Post-wait"
-                  value={secondsText(detail.post_wait)}
-                  disabled={locked}
-                  className="short"
-                  placeholder="0"
-                  title="Seconds, or 500ms, 1:23.5"
-                  onCommit={(t) => field(["post_wait"], durationValue(t))}
-                />
-              </label>
+              {details.every((d) => d.target !== null) && (
+                <TargetField locked={locked} targets={targets} field={field} />
+              )}
+              <NumberBox
+                label="Pre-wait"
+                path={["pre_wait"]}
+                read={(d) => d.pre_wait}
+                text={(v) => (typeof v === "number" ? secondsText(v) : "")}
+                set={(t) => field(["pre_wait"], durationValue(t))}
+                write={(n) => (n === 0 ? null : n)}
+                limits={LIMITS.time}
+                what="seconds"
+                amountOf={seconds}
+                locked={locked}
+                onProblem={onProblem}
+                placeholder="0"
+                title={timing}
+              />
+              <NumberBox
+                label="Post-wait"
+                path={["post_wait"]}
+                read={(d) => d.post_wait}
+                text={(v) => (typeof v === "number" ? secondsText(v) : "")}
+                set={(t) => field(["post_wait"], durationValue(t))}
+                write={(n) => (n === 0 ? null : n)}
+                limits={LIMITS.time}
+                what="seconds"
+                amountOf={seconds}
+                locked={locked}
+                onProblem={onProblem}
+                placeholder="0"
+                title={timing}
+              />
               <label>
                 <span>Continue</span>
                 <select
-                  value={detail.continue}
+                  value={continueChoice.value}
                   disabled={locked}
                   aria-label="Continue"
                   onChange={(e) => {
                     const v = e.target.value as Continue;
-                    field(["continue"], v === "none" ? null : v);
+                    void field(["continue"], v === "none" ? null : v);
                   }}
                 >
+                  <MixedOption mixed={continueChoice.mixed} />
                   <option value="none">None</option>
                   <option value="auto_continue">Auto-continue</option>
                   <option value="auto_follow">Auto-follow</option>
                 </select>
               </label>
-              <label className="check">
-                <input
-                  type="checkbox"
-                  checked={detail.armed}
-                  disabled={locked}
-                  onChange={(e) => field(["armed"], e.target.checked ? null : false)}
-                />
-                <span>Armed</span>
-              </label>
+              <CheckBox
+                label="Armed"
+                read={(d) => d.armed}
+                locked={locked}
+                onChange={(on) => void field(["armed"], on ? null : false)}
+              />
             </div>
-            {detail.media && (
+            {!several && detail.media && (
               <div className="inspector-file">
                 <span className="muted">File</span> {detail.media.file ?? "(a source, not a file)"}
                 {detail.playback?.length != null && (
@@ -263,8 +464,8 @@ export function Inspector({
                 </button>
               </div>
             )}
-            {(detail.wait !== null || detail.group_mode !== null) && (
-              <WaitAndGroup detail={detail} locked={locked} field={field} />
+            {(all(details, (d) => d.wait) || all(details, (d) => d.group_mode)) && (
+              <WaitAndGroup locked={locked} field={field} onProblem={onProblem} />
             )}
             <div className="inspector-grid">
               <label className="full">
@@ -272,6 +473,7 @@ export function Inspector({
                 <Field
                   label="Notes"
                   value={detail.notes}
+                  mixed={differ(details, (d) => d.notes)}
                   disabled={locked}
                   multiline
                   title="Ctrl+Enter or click away to keep"
@@ -279,23 +481,29 @@ export function Inspector({
                 />
               </label>
             </div>
+            {several && (
+              <p className="muted small">
+                Changes go to all {details.length} cues, as one undo; +=N or -=N in a number changes each from its own
+                value. Number, name, file and sends are each cue's own: click a cue to change them.
+              </p>
+            )}
           </>
         )}
         {active === "fade" && (
-          <Fade detail={detail} part="timing" locked={locked} onEdit={onEdit} onProblem={onProblem} field={field} />
+          <Fade part="timing" locked={locked} onEdit={onEdit} onProblem={onProblem} field={field} />
         )}
-        {active === "time" && <Playback detail={detail} locked={locked} onProblem={onProblem} field={field} />}
+        {active === "time" && <Playback locked={locked} onProblem={onProblem} field={field} />}
         {active === "levels" &&
           (detail.fade ? (
-            <Fade detail={detail} part="sound" locked={locked} onEdit={onEdit} onProblem={onProblem} field={field} />
+            <Fade part="sound" locked={locked} onEdit={onEdit} onProblem={onProblem} field={field} />
           ) : (
-            <Sound detail={detail} locked={locked} onEdit={onEdit} onProblem={onProblem} field={field} />
+            <Sound locked={locked} onEdit={onEdit} onProblem={onProblem} field={field} />
           ))}
         {active === "geometry" &&
           (detail.fade ? (
-            <Fade detail={detail} part="picture" locked={locked} onEdit={onEdit} onProblem={onProblem} field={field} />
+            <Fade part="picture" locked={locked} onEdit={onEdit} onProblem={onProblem} field={field} />
           ) : (
-            <Picture detail={detail} locked={locked} onProblem={onProblem} field={field} />
+            <Picture locked={locked} onProblem={onProblem} field={field} />
           ))}
         {active === "script" && (
           <div className="inspector-script">
@@ -307,48 +515,94 @@ export function Inspector({
         )}
       </div>
     </section>
+    </CuesContext.Provider>
+  );
+}
+
+/** A level field (dB, or -inf), as the cues share it; `+=3` and `-=3` trim each. */
+function LevelBox({
+  label,
+  ariaLabel,
+  read,
+  set,
+  blank,
+  locked,
+  onProblem,
+  title,
+}: {
+  label: string;
+  ariaLabel?: string;
+  read: (d: CueDetail) => Level | null;
+  /** The level typed (null: blank); false if it wasn't kept. */
+  set: (level: Level | null) => Kept;
+  /** A blank box: allowed (a fade's level not faded), or what it reads instead. */
+  blank: string;
+  locked: boolean;
+  onProblem: (text: string) => void;
+  title: string;
+}) {
+  return (
+    <NumberBox
+      label={label}
+      ariaLabel={ariaLabel}
+      path={["level"]}
+      read={read}
+      text={(v) => (v === null ? "" : levelText(v))}
+      set={(t) => {
+        const l = parseLevel(t);
+        if (l === undefined) {
+          onProblem(`“${t}” isn't a level: dB, or -inf`);
+          return false;
+        }
+        return set(l);
+      }}
+      write={(n) => n}
+      limits={LIMITS.level}
+      what="dB"
+      locked={locked}
+      onProblem={onProblem}
+      placeholder={blank}
+      title={title}
+    />
   );
 }
 
 function Sound({
-  detail,
   locked,
   onEdit,
   onProblem,
   field,
 }: {
-  detail: CueDetail;
   locked: boolean;
   onEdit: (edit: EditRequest) => Promise<boolean>;
   onProblem: (text: string) => void;
   field: (path: string[], value: unknown) => Promise<boolean>;
 }) {
+  const { details } = useCues();
+  const detail = details[0];
   const sound = detail.sound!;
+  const several = details.length > 1;
   return (
     <div className="inspector-sound">
       <div className="inspector-grid">
-        <label>
-          <span>Level</span>
-          <Field
-            label="Level"
-            value={levelText(sound.level)}
-            disabled={locked}
-            className="short"
-            title="dB (+24 at most), or -inf for silent"
-            onCommit={(t) => {
-              const l = parseLevel(t);
-              if (l === undefined) {
-                onProblem(`“${t}” isn't a level: dB, or -inf`);
-                return false;
-              }
-              return field(["level"], l === 0 ? null : l);
-            }}
-          />
-        </label>
-        <span className="muted small">
-          {sound.file_channels ? `${sound.file_channels}-channel file` : "file channels unknown"}
-        </span>
+        <LevelBox
+          label="Level"
+          read={(d) => d.sound!.level}
+          set={(l) => field(["level"], l === 0 || l === null ? null : l)}
+          blank="0"
+          locked={locked}
+          onProblem={onProblem}
+          title="dB (+24 at most), or -inf for silent"
+        />
+        {!several && (
+          <span className="muted small">
+            {sound.file_channels ? `${sound.file_channels}-channel file` : "file channels unknown"}
+          </span>
+        )}
       </div>
+      {several ? (
+        <p className="muted small">Sends are each cue's own: click a cue to change its outputs.</p>
+      ) : (
       <SendsTable
         cue={detail.id}
         written={sound.sends}
@@ -359,6 +613,7 @@ function Sound({
         onEdit={onEdit}
         onProblem={onProblem}
       />
+      )}
     </div>
   );
 }
@@ -377,67 +632,94 @@ function unlessDefault<T>(value: T, fallback: T): T | null {
   return value === fallback ? null : value;
 }
 
-/** A duration field: seconds or "500ms", "1:23.5"; blank or the default removes it. */
-function durationField(
-  label: string,
-  key: string,
-  value: number | null,
-  locked: boolean,
-  field: FieldEdit,
-  title: string,
+/** A duration field: seconds or "500ms", "1:23.5"; blank or 0 removes it (null: none set). */
+function DurationBox({
+  label,
+  name,
+  read,
+  locked,
+  field,
+  onProblem,
+  title,
   placeholder = "0",
-) {
+}: {
+  label: string;
+  name: string;
+  read: (d: CueDetail) => number | null;
+  locked: boolean;
+  field: FieldEdit;
+  onProblem: (text: string) => void;
+  title: string;
+  placeholder?: string;
+}) {
   return (
-    <label>
-      <span>{label}</span>
-      <Field
-        label={label}
-        value={value === null ? "" : secondsText(value)}
-        disabled={locked}
-        className="short"
-        placeholder={placeholder}
-        title={title}
-        onCommit={(t) => {
-          const v = durationValue(t);
-          return field([key], v === 0 ? null : v);
-        }}
-      />
-    </label>
+    <NumberBox
+      label={label}
+      path={[name]}
+      read={read}
+      text={(v) => (typeof v === "number" ? secondsText(v) : "")}
+      set={(t) => {
+        const v = durationValue(t);
+        return field([name], v === 0 ? null : v);
+      }}
+      write={(n) => (n === 0 ? null : n)}
+      limits={LIMITS.time}
+      what="seconds"
+      amountOf={seconds}
+      locked={locked}
+      onProblem={onProblem}
+      placeholder={placeholder}
+      title={title}
+    />
   );
 }
 
 /** A number field; `fallback` (the default) and blank remove it. */
-function numberInput(
-  label: string,
-  key: string,
-  value: number | null,
-  fallback: number | null,
-  locked: boolean,
-  field: FieldEdit,
-  onProblem: (text: string) => void,
-  title: string,
+function NumberInput({
+  label,
+  name,
+  read,
+  fallback,
+  limits,
+  locked,
+  field,
+  onProblem,
+  title,
   extra = "",
-) {
+}: {
+  label: string;
+  name: string;
+  read: (d: CueDetail) => number | null;
+  fallback: number | null;
+  limits: Limits;
+  locked: boolean;
+  field: FieldEdit;
+  onProblem: (text: string) => void;
+  title: string;
+  extra?: string;
+}) {
   return (
-    <label>
-      <span>{label}</span>
-      <Field
-        label={label}
-        value={value === null ? "" : String(Math.round(value * 1000) / 1000)}
-        disabled={locked}
-        className="short"
-        placeholder={fallback === null ? "—" : String(fallback)}
-        title={title}
-        onCommit={(t) => {
-          const n = parseNumber(t);
-          if (n === undefined) {
-            onProblem(`“${t}” isn't a number${extra}`);
-            return false;
-          }
-          return field([key], n === null ? null : unlessDefault(n, fallback));
-        }}
-      />
-    </label>
+    <NumberBox
+      label={label}
+      path={[name]}
+      read={read}
+      text={(v) => (typeof v === "number" ? String(Math.round(v * 1000) / 1000) : "")}
+      set={(t) => {
+        const n = parseNumber(t);
+        if (n === undefined) {
+          onProblem(`“${t}” isn't a number${extra}`);
+          return false;
+        }
+        return field([name], n === null ? null : unlessDefault(n, fallback));
+      }}
+      write={(n) => unlessDefault(n, fallback)}
+      limits={limits}
+      what="a number"
+      locked={locked}
+      onProblem={onProblem}
+      placeholder={fallback === null ? "—" : String(fallback)}
+      title={title}
+    />
   );
 }
 
@@ -449,22 +731,42 @@ const GROUP_MODES: [string, string][] = [
   ["playlist", "Playlist"],
 ];
 
-/** A wait cue's duration; a group's mode. */
-function WaitAndGroup({ detail, locked, field }: { detail: CueDetail; locked: boolean; field: FieldEdit }) {
+/** A wait cue's duration; a group's mode (shown when every cue has it). */
+function WaitAndGroup({
+  locked,
+  field,
+  onProblem,
+}: {
+  locked: boolean;
+  field: FieldEdit;
+  onProblem: (text: string) => void;
+}) {
+  const { details } = useCues();
+  const mode = useChoice((d) => d.group_mode);
   return (
     <div className="inspector-grid">
-      {detail.wait !== null &&
-        durationField("Duration", "duration", detail.wait, locked, field, "Seconds, or 500ms, 1:23.5")}
-      {detail.group_mode !== null && (
+      {all(details, (d) => d.wait) && (
+        <DurationBox
+          label="Duration"
+          name="duration"
+          read={(d) => d.wait}
+          locked={locked}
+          field={field}
+          onProblem={onProblem}
+          title="Seconds, or 500ms, 1:23.5"
+        />
+      )}
+      {all(details, (d) => d.group_mode) && (
         <label className="wide">
           <span>Mode</span>
           <select
-            value={detail.group_mode}
+            value={mode.value ?? ""}
             disabled={locked}
             aria-label="Group mode"
             title="What starting the group does with its cues"
             onChange={(e) => void field(["mode"], unlessDefault(e.target.value, "timeline"))}
           >
+            <MixedOption mixed={mode.mixed} />
             {GROUP_MODES.map(([v, text]) => (
               <option key={v} value={v}>
                 {text}
@@ -479,89 +781,111 @@ function WaitAndGroup({ detail, locked, field }: { detail: CueDetail; locked: bo
 
 /** How a media cue plays its file: fades, and for sound and video where and how often. */
 function Playback({
-  detail,
   locked,
   onProblem,
   field,
 }: {
-  detail: CueDetail;
   locked: boolean;
   onProblem: (text: string) => void;
   field: FieldEdit;
 }) {
-  const media = detail.media!;
-  const p = detail.playback;
-  const pic = detail.picture;
+  const { details } = useCues();
+  // Each part shows when every cue has it: sounds and videos play a file through; images show for a while.
+  const playback = all(details, (d) => d.playback);
+  const images = details.every((d) => d.kind === "image" && d.picture);
+  const videos = details.every((d) => d.kind === "video" && d.picture);
   const timing = "Seconds, or 500ms, 1:23.5";
+  const boxes = { locked, field, onProblem };
+  const allLoop = playback && details.every((d) => d.playback!.loop);
   return (
     <div className="inspector-playback">
       <div className="inspector-grid">
-        {detail.kind === "image" &&
-          pic &&
-          durationField("Duration", "duration", pic.duration, locked, field, "Seconds it shows; blank: until stopped", "until stopped")}
-        {p && (
-          <>
-            {durationField("Start", "start", p.start, locked, field, `${timing}: into the file`)}
-            {durationField("End", "end", p.end, locked, field, `${timing}: into the file; blank: its end`, "end")}
-          </>
+        {images && (
+          <DurationBox
+            label="Duration"
+            name="duration"
+            read={(d) => d.picture!.duration}
+            title="Seconds it shows; blank: until stopped"
+            placeholder="until stopped"
+            {...boxes}
+          />
         )}
-        {durationField("Fade in", "fade_in", media.fade_in, locked, field, `${timing}: up from nothing`)}
-        {durationField("Fade out", "fade_out", media.fade_out, locked, field, `${timing}: down to nothing at the end`)}
-        {p && (
+        {playback && (
           <>
-            <label>
-              <span>Play count</span>
-              <Field
-                label="Play count"
-                value={String(p.play_count)}
-                disabled={locked || p.loop}
-                className="short"
-                placeholder="1"
-                title={p.loop ? "It loops until stopped" : "How many times it plays through"}
-                onCommit={(t) => {
-                  const n = parseNumber(t);
-                  if (n === undefined || (n !== null && (!Number.isInteger(n) || n < 1))) {
-                    onProblem(`“${t}” isn't a play count: a whole number, 1 or more`);
-                    return false;
-                  }
-                  return field(["play_count"], n === null ? null : unlessDefault(n, 1));
-                }}
-              />
-            </label>
-            {numberInput("Rate", "rate", p.rate, 1, locked, field, onProblem, "Playback speed: 1 is normal", " (1 is normal speed)")}
-            <label className="check">
-              <input
-                type="checkbox"
-                checked={p.loop}
-                disabled={locked}
-                onChange={(e) => void field(["loop"], e.target.checked ? true : null)}
-              />
-              <span>Loop</span>
-            </label>
-            <label
-              className="check"
-              title="Keep the pitch when the rate changes. Off, the pitch follows the rate, like a tape played faster or slower."
-            >
-              <input
-                type="checkbox"
-                checked={p.preserve_pitch}
-                disabled={locked}
-                onChange={(e) => void field(["preserve_pitch"], e.target.checked ? null : false)}
-              />
-              <span>Keep pitch</span>
-            </label>
-          </>
-        )}
-        {detail.kind === "video" && pic && (
-          <label className="check">
-            <input
-              type="checkbox"
-              checked={pic.hold_last_frame}
-              disabled={locked}
-              onChange={(e) => void field(["hold_last_frame"], e.target.checked ? true : null)}
+            <DurationBox label="Start" name="start" read={(d) => d.playback!.start} title={`${timing}: into the file`} {...boxes} />
+            <DurationBox
+              label="End"
+              name="end"
+              read={(d) => d.playback!.end}
+              title={`${timing}: into the file; blank: its end`}
+              placeholder="end"
+              {...boxes}
             />
-            <span>Hold the last frame</span>
-          </label>
+          </>
+        )}
+        <DurationBox label="Fade in" name="fade_in" read={(d) => d.media!.fade_in} title={`${timing}: up from nothing`} {...boxes} />
+        <DurationBox
+          label="Fade out"
+          name="fade_out"
+          read={(d) => d.media!.fade_out}
+          title={`${timing}: down to nothing at the end`}
+          {...boxes}
+        />
+        {playback && (
+          <>
+            <NumberBox
+              label="Play count"
+              path={["play_count"]}
+              read={(d) => d.playback!.play_count}
+              text={(v) => (typeof v === "number" ? String(v) : "")}
+              set={(t) => {
+                const n = parseNumber(t);
+                if (n === undefined || (n !== null && (!Number.isInteger(n) || n < 1))) {
+                  onProblem(`“${t}” isn't a play count: a whole number, 1 or more`);
+                  return false;
+                }
+                return field(["play_count"], n === null ? null : unlessDefault(n, 1));
+              }}
+              write={(n) => unlessDefault(n, 1)}
+              limits={LIMITS.play_count}
+              what="a whole number"
+              locked={locked || allLoop}
+              onProblem={onProblem}
+              placeholder="1"
+              title={allLoop ? "It loops until stopped" : "How many times it plays through"}
+            />
+            <NumberInput
+              label="Rate"
+              name="rate"
+              read={(d) => d.playback!.rate}
+              fallback={1}
+              limits={LIMITS.rate}
+              title="Playback speed: 1 is normal"
+              extra=" (1 is normal speed)"
+              {...boxes}
+            />
+            <CheckBox
+              label="Loop"
+              read={(d) => d.playback!.loop}
+              locked={locked}
+              onChange={(on) => void field(["loop"], on ? true : null)}
+            />
+            <CheckBox
+              label="Keep pitch"
+              read={(d) => d.playback!.preserve_pitch}
+              locked={locked}
+              title="Keep the pitch when the rate changes. Off, the pitch follows the rate, like a tape played faster or slower."
+              onChange={(on) => void field(["preserve_pitch"], on ? null : false)}
+            />
+          </>
+        )}
+        {videos && (
+          <CheckBox
+            label="Hold the last frame"
+            read={(d) => d.picture!.hold_last_frame}
+            locked={locked}
+            onChange={(on) => void field(["hold_last_frame"], on ? true : null)}
+          />
         )}
       </div>
     </div>
@@ -577,19 +901,21 @@ const FITS: [string, string][] = [
 
 /** Where and how a video or image shows. */
 function Picture({
-  detail,
   locked,
   onProblem,
   field,
 }: {
-  detail: CueDetail;
   locked: boolean;
   onProblem: (text: string) => void;
   field: FieldEdit;
 }) {
-  const pic = detail.picture!;
+  const { details } = useCues();
+  const pic = details[0].picture!;
   const first = pic.stages[0]?.id ?? null;
-  const known = pic.stage === null || pic.stages.some((s) => s.id === pic.stage);
+  const stage = useChoice((d) => d.picture!.stage ?? first ?? "");
+  const fit = useChoice((d) => d.picture!.fit);
+  const known = stage.mixed || stage.value === "" || pic.stages.some((s) => s.id === stage.value);
+  const boxes = { locked, field, onProblem };
   return (
     <div className="inspector-picture">
       <div className="inspector-grid">
@@ -597,12 +923,13 @@ function Picture({
           <label className="wide">
             <span>Stage</span>
             <select
-              value={pic.stage ?? first ?? ""}
+              value={stage.value}
               disabled={locked}
               aria-label="Stage"
               onChange={(e) => void field(["stage"], unlessDefault(e.target.value, first))}
             >
-              {!known && <option value={pic.stage ?? ""}>{pic.stage} (not in the show)</option>}
+              <MixedOption mixed={stage.mixed} />
+              {!known && <option value={stage.value}>{stage.value} (not in the show)</option>}
               {pic.stages.map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.name || s.id}
@@ -614,11 +941,12 @@ function Picture({
         <label>
           <span>Fit</span>
           <select
-            value={pic.fit}
+            value={fit.value}
             disabled={locked}
             aria-label="Fit"
             onChange={(e) => void field(["fit"], unlessDefault(e.target.value, "fit"))}
           >
+            <MixedOption mixed={fit.mixed} />
             {FITS.map(([v, text]) => (
               <option key={v} value={v}>
                 {text}
@@ -626,12 +954,21 @@ function Picture({
             ))}
           </select>
         </label>
-        {numberInput("Opacity", "opacity", pic.opacity, 100, locked, field, onProblem, "0-100")}
+        <NumberInput
+          label="Opacity"
+          name="opacity"
+          read={(d) => d.picture!.opacity}
+          fallback={100}
+          limits={LIMITS.opacity}
+          title="0-100"
+          {...boxes}
+        />
         <label>
           <span>Position</span>
           <Field
             label="Position"
             value={pic.position[0] === 0 && pic.position[1] === 0 ? "" : `${pic.position[0]}, ${pic.position[1]}`}
+            mixed={differ(details, (d) => d.picture!.position)}
             disabled={locked}
             className="short"
             placeholder="0, 0"
@@ -651,6 +988,7 @@ function Picture({
           <Field
             label="Scale"
             value={pic.scale[0] === 1 && pic.scale[1] === 1 ? "" : pairText(pic.scale)}
+            mixed={differ(details, (d) => d.picture!.scale)}
             disabled={locked}
             className="short"
             placeholder="1"
@@ -666,8 +1004,24 @@ function Picture({
             }}
           />
         </label>
-        {numberInput("Rotation", "rotation", pic.rotation, 0, locked, field, onProblem, "Degrees clockwise")}
-        {numberInput("Layer", "layer", pic.layer, null, locked, field, onProblem, "0-1000, higher on top; blank: the player's choice")}
+        <NumberInput
+          label="Rotation"
+          name="rotation"
+          read={(d) => d.picture!.rotation}
+          fallback={0}
+          limits={LIMITS.any}
+          title="Degrees clockwise"
+          {...boxes}
+        />
+        <NumberInput
+          label="Layer"
+          name="layer"
+          read={(d) => d.picture!.layer}
+          fallback={null}
+          limits={LIMITS.layer}
+          title="0-1000, higher on top; blank: the player's choice"
+          {...boxes}
+        />
       </div>
     </div>
   );
@@ -710,30 +1064,32 @@ function fadeShows(fade: NonNullable<CueDetail["fade"]>): { sound: boolean; pict
   };
 }
 
-/** The cue a fade, start, stop or pause acts on. */
+/** The cue a fade, start, stop or pause acts on (several: one target for all). */
 function TargetField({
-  detail,
   locked,
   targets,
   field,
 }: {
-  detail: CueDetail;
   locked: boolean;
   targets: { id: string; label: string }[];
   field: FieldEdit;
 }) {
-  const choices = targets.filter((t) => t.id !== detail.id);
-  const known = choices.some((t) => t.id === detail.target);
+  const { details } = useCues();
+  const target = useChoice((d) => d.target ?? "");
+  // A cue can't act on itself.
+  const choices = targets.filter((t) => !details.some((d) => d.id === t.id));
+  const known = target.mixed || choices.some((t) => t.id === target.value);
   return (
     <label className="wide">
       <span>Target</span>
       <select
-        value={detail.target ?? ""}
+        value={target.value}
         disabled={locked}
         aria-label="Target"
         onChange={(e) => void field(["target"], e.target.value)}
       >
-        {!known && <option value={detail.target ?? ""}>{detail.target ?? "(none)"} (not in the show)</option>}
+        <MixedOption mixed={target.mixed} />
+        {!known && <option value={target.value}>{target.value || "(none)"} (not in the show)</option>}
         {choices.map((t) => (
           <option key={t.id} value={t.id}>
             {t.label}
@@ -747,67 +1103,83 @@ function TargetField({
 /** A fade's fields, a part at a time: how it moves (timing), and what it
  * moves the target's sound and pictures to. */
 function Fade({
-  detail,
   part,
   locked,
   onEdit,
   onProblem,
   field,
 }: {
-  detail: CueDetail;
   part: "timing" | "sound" | "picture";
   locked: boolean;
   onEdit: (edit: EditRequest) => Promise<boolean>;
   onProblem: (text: string) => void;
   field: (path: string[], value: unknown) => Promise<boolean>;
 }) {
+  const { details } = useCues();
+  const detail = details[0];
   const fade = detail.fade!;
-  /** A field holding a number, or nothing ("" removes it: not faded). */
-  const numberField = (label: string, key: string, value: number | null, title: string, extra = "") => (
-    <label>
-      <span>{label}</span>
-      <Field
-        label={label}
-        value={value === null ? "" : String(value)}
-        disabled={locked}
-        className="short"
-        placeholder="—"
-        title={title}
-        onCommit={(t) => {
-          const n = parseNumber(t);
-          if (n === undefined) {
-            onProblem(`“${t}” isn't a number${extra}`);
-            return false;
-          }
-          return field([key], n);
-        }}
-      />
-    </label>
+  const several = details.length > 1;
+  const curve = useChoice((d) => d.fade!.curve);
+  const mode = useChoice((d) => (d.fade!.relative ? "relative" : "absolute"));
+  /** A field holding a number, or nothing ("" removes it: not faded; += leaves those alone). */
+  const numberField = (
+    label: string,
+    key: string,
+    read: (f: NonNullable<CueDetail["fade"]>) => number | null,
+    limits: Limits,
+    title: string,
+    extra = "",
+  ) => (
+    <NumberBox
+      label={label}
+      path={[key]}
+      read={(d) => read(d.fade!)}
+      text={(v) => (typeof v === "number" ? String(v) : "")}
+      set={(t) => {
+        const n = parseNumber(t);
+        if (n === undefined) {
+          onProblem(`“${t}” isn't a number${extra}`);
+          return false;
+        }
+        return field([key], n);
+      }}
+      write={(n) => n}
+      limits={limits}
+      what="a number"
+      locked={locked}
+      onProblem={onProblem}
+      placeholder="—"
+      title={title}
+    />
   );
   const shows = fadeShows(fade);
   return (
     <div className="inspector-fade">
       {part === "timing" && (
       <div className="inspector-grid">
-        <label>
-          <span>Duration</span>
-          <Field
-            label="Duration"
-            value={String(Math.round(fade.duration * 1000) / 1000)}
-            disabled={locked}
-            className="short"
-            title="Seconds, or 500ms, 1:23.5 (blank: 5 s)"
-            onCommit={(t) => field(["duration"], durationValue(t))}
-          />
-        </label>
+        <NumberBox
+          label="Duration"
+          path={["duration"]}
+          read={(d) => d.fade!.duration}
+          text={(v) => (typeof v === "number" ? String(Math.round(v * 1000) / 1000) : "")}
+          set={(t) => field(["duration"], durationValue(t))}
+          write={(n) => n}
+          limits={LIMITS.time}
+          what="seconds"
+          amountOf={seconds}
+          locked={locked}
+          onProblem={onProblem}
+          title="Seconds, or 500ms, 1:23.5 (blank: 5 s)"
+        />
         <label>
           <span>Curve</span>
           <select
-            value={fade.curve}
+            value={curve.value}
             disabled={locked}
             aria-label="Curve"
             onChange={(e) => void field(["curve"], e.target.value === "s_curve" ? null : e.target.value)}
           >
+            <MixedOption mixed={curve.mixed} />
             <option value="s_curve">S-curve</option>
             <option value="linear">Linear</option>
           </select>
@@ -815,77 +1187,70 @@ function Fade({
         <label>
           <span>Mode</span>
           <select
-            value={fade.relative ? "relative" : "absolute"}
+            value={mode.value}
             disabled={locked}
             aria-label="Mode"
             title="Absolute: to these values. Relative: by them (levels added, scale multiplied)."
             onChange={(e) => void field(["mode"], e.target.value === "relative" ? "relative" : null)}
           >
+            <MixedOption mixed={mode.mixed} />
             <option value="absolute">To (absolute)</option>
             <option value="relative">By (relative)</option>
           </select>
         </label>
-        <label className="check">
-          <input
-            type="checkbox"
-            checked={fade.stop_target_when_done}
-            disabled={locked}
-            aria-label="Stop the target when done"
-            onChange={(e) => void field(["stop_target_when_done"], e.target.checked ? true : null)}
-          />
-          <span>Stop the target when done</span>
-        </label>
-        {!shows.sound && !shows.picture && <p className="muted small">Its target has nothing to fade.</p>}
+        <CheckBox
+          label="Stop the target when done"
+          read={(d) => d.fade!.stop_target_when_done}
+          locked={locked}
+          onChange={(on) => void field(["stop_target_when_done"], on ? true : null)}
+        />
+        {!several && !shows.sound && !shows.picture && <p className="muted small">Its target has nothing to fade.</p>}
       </div>
       )}
 
       {part === "sound" && (
         <>
           <div className="inspector-grid fade-targets">
-            <label>
-              <span>Level</span>
-              <Field
-                label="Fade level"
-                value={fade.level === null ? "" : levelText(fade.level)}
-                disabled={locked}
-                className="short"
-                placeholder="—"
-                title="dB, or -inf to fade out; blank: the level isn't faded"
-                onCommit={(t) => {
-                  const l = parseLevel(t);
-                  if (l === undefined) {
-                    onProblem(`“${t}” isn't a level: dB, -inf, or blank`);
-                    return false;
-                  }
-                  return field(["level"], l);
-                }}
-              />
-            </label>
-            {numberField("Rate", "rate", fade.rate, "Playback speed, 1 is normal; blank: not faded", " (1 is normal speed)")}
+            <LevelBox
+              label="Level"
+              ariaLabel="Fade level"
+              read={(d) => d.fade!.level}
+              set={(l) => field(["level"], l)}
+              blank="—"
+              locked={locked}
+              onProblem={onProblem}
+              title="dB, or -inf to fade out; blank: the level isn't faded"
+            />
+            {numberField("Rate", "rate", (f) => f.rate, LIMITS.rate, "Playback speed, 1 is normal; blank: not faded", " (1 is normal speed)")}
             <span className="muted small">Blank: not faded.</span>
           </div>
-          <SendsTable
-            cue={detail.id}
-            written={fade.sends}
-            outputs={fade.outputs}
-            fileChannels={fade.file_channels}
-            locked={locked}
-            fading
-            onEdit={onEdit}
-            onProblem={onProblem}
-          />
+          {several ? (
+            <p className="muted small">Sends are each fade's own: click a fade to change the sends it moves.</p>
+          ) : (
+            <SendsTable
+              cue={detail.id}
+              written={fade.sends}
+              outputs={fade.outputs}
+              fileChannels={fade.file_channels}
+              locked={locked}
+              fading
+              onEdit={onEdit}
+              onProblem={onProblem}
+            />
+          )}
         </>
       )}
 
       {part === "picture" && (
         <div className="inspector-grid fade-targets">
-          {numberField("Opacity", "opacity", fade.opacity, "0-100; blank: not faded")}
-          {numberField("Rotation", "rotation", fade.rotation, "Degrees clockwise; blank: not faded")}
+          {numberField("Opacity", "opacity", (f) => f.opacity, LIMITS.opacity, "0-100; blank: not faded")}
+          {numberField("Rotation", "rotation", (f) => f.rotation, LIMITS.any, "Degrees clockwise; blank: not faded")}
           <label>
             <span>Position</span>
             <Field
               label="Position"
               value={pairText(fade.position)}
+              mixed={differ(details, (d) => d.fade!.position)}
               disabled={locked}
               className="short"
               placeholder="—"
@@ -905,6 +1270,7 @@ function Fade({
             <Field
               label="Scale"
               value={pairText(fade.scale)}
+              mixed={differ(details, (d) => d.fade!.scale)}
               disabled={locked}
               className="short"
               placeholder="—"
